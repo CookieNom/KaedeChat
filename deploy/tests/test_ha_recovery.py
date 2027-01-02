@@ -77,6 +77,10 @@ class RecoveryTest(unittest.TestCase):
         self.assertIsNone(
             recover.candidate(self.nodes, {"2": self.live["2"]}, self.state)
         )
+        # Dragonfly can omit the offset while reconnecting to a rebooted host.
+        with patch.dict(self.live["2"]):
+            del self.live["2"]["slave_repl_offset"]
+            self.assertIsNone(recover.candidate(self.nodes, self.live, self.state))
         self.state["observed"] -= 181
         self.assertIsNone(recover.candidate(self.nodes, self.live, self.state))
 
@@ -124,6 +128,67 @@ class RecoveryTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.run_pass()
             broker.assert_not_called()
+
+    def test_fast_reboot_requires_stable_new_boot_and_quarantined_process(self):
+        before = "11111111-1111-4111-8111-111111111111"
+        after = "22222222-2222-4222-8222-222222222222"
+        self.live["1"] = dict(role="master", run_id="1" * 40, host_boot_id=before)
+        with patch.object(recover, "snapshot", return_value=self.live):
+            self.assertTrue(self.run_pass())
+        self.state = recover.load_broker(self.path, self.nodes)
+        self.assertEqual(self.state["boot_id"], before)
+        self.live["1"] = dict(
+            self.live["2"],
+            run_id="a" * 40,
+            host_boot_id=after,
+            master_host="127.0.0.1",
+            master_port="1",
+            master_link_status="down",
+            master_replid="",
+        )
+        with patch.object(recover, "broker", return_value="OK") as broker:
+            for field, value in (
+                ("host_boot_id", before),
+                ("host_boot_id", ""),
+                ("run_id", "1" * 40),
+                ("slave_read_only", "0"),
+                ("master_host", self.nodes["2"]),
+                ("master_port", "6379"),
+                ("master_link_status", "up"),
+                ("master_replid", "2" * 40),
+            ):
+                with (
+                    self.subTest(field=field, value=value),
+                    patch.dict(self.live["1"], {field: value}),
+                    patch.object(recover, "snapshot", return_value=self.live),
+                    self.assertRaisesRegex(RuntimeError, "no fenced"),
+                ):
+                    self.run_pass()
+            changed = {**self.live, "1": dict(self.live["1"], run_id="b" * 40)}
+            with (
+                patch.object(recover, "snapshot", side_effect=[self.live, changed]),
+                self.assertRaisesRegex(RuntimeError, "changed before promotion"),
+            ):
+                self.run_pass()
+            broker.assert_not_called()
+            with (
+                patch.object(recover, "snapshot", return_value=self.live),
+                patch.object(
+                    recover,
+                    "inspect_node",
+                    return_value=dict(role="master", run_id="2" * 40),
+                ),
+            ):
+                self.assertFalse(self.run_pass())
+            self.assertEqual(recover.load_broker(self.path, self.nodes)["primary"], "2")
+            broker.assert_any_call(
+                "1",
+                self.nodes["1"],
+                "REPLICAOF",
+                self.nodes["2"],
+                "6379",
+                expected="a" * 40,
+            )
 
     def test_rebooted_primary_is_quarantined_until_synchronized(self):
         self.live["1"] = dict(

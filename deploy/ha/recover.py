@@ -46,7 +46,12 @@ def broker(node, address, *args, expected=None):
         run = shlex.quote("run_id:" + expected)
         command += f"{cli} INFO server | tr -d '\\r' | grep -Fxq {run} && "
     command += cli + " " + shlex.join(args)
-    return ssh(node, "docker exec dragonfly sh -c " + shlex.quote(command))
+    remote = "docker exec dragonfly sh -c " + shlex.quote(command)
+    if args == ("INFO",):
+        remote = (
+            "printf 'host_boot_id:' && cat /proc/sys/kernel/random/boot_id && " + remote
+        )
+    return ssh(node, remote)
 
 
 def powered_off(node, address, token):
@@ -130,6 +135,46 @@ def candidate(nodes, live, state):
     return None
 
 
+def fenced_candidate(nodes, live, state, token):
+    old = state["primary"]
+    survivors = live.copy()
+    returning = survivors.pop(old, None)
+    target = candidate(nodes, survivors, state)
+    if not target:
+        return None
+    if returning is None:
+        if powered_off(old, nodes[old], token):
+            return target, "provider confirmed power off"
+        return None
+
+    # A fast host reboot can occur entirely between passes. Require a new
+    # kernel AND a fresh quarantined broker on the pinned host. A process
+    # restart alone or a different replication source is ambiguous.
+    before = state.get("boot_id", "")
+    after = returning.get("host_boot_id", "")
+    if (
+        valid_boot_id(before)
+        and valid_boot_id(after)
+        and before != after
+        and returning["run_id"] != state["runs"][old]
+        and returning.get("role") == "slave"
+        and returning.get("slave_read_only") == "1"
+        and returning.get("master_host") == "127.0.0.1"
+        and returning.get("master_port") == "1"
+        and returning.get("master_link_status") == "down"
+        and returning.get("master_sync_in_progress") == "0"
+        and returning.get("master_replid") == ""
+    ):
+        return target, f"quarantined after reboot {after} ({returning['run_id']})"
+    return None
+
+
+def valid_boot_id(value):
+    return isinstance(value, str) and re.fullmatch(
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value
+    )
+
+
 def save(path, data):
     tmp = path.with_suffix(".tmp")
     with tmp.open("w") as out:
@@ -186,12 +231,11 @@ def reconcile(nodes, state, token, path):
             )
         primary = state["primary"]
         if not leaders:
-            target = candidate(nodes, live, state)
-            if not target or not powered_off(primary, nodes[primary], token):
+            decision = fenced_candidate(nodes, live, state, token)
+            if not decision:
                 raise RuntimeError("no fenced primary with two eligible replicas")
-            if candidate(nodes, snapshot(nodes), state) != target or not powered_off(
-                primary, nodes[primary], token
-            ):
+            target, evidence = decision
+            if fenced_candidate(nodes, snapshot(nodes), state, token) != decision:
                 raise RuntimeError("replication state changed before promotion")
             # Record an uncertain outcome before sending the command. A later
             # pass may follow this process but must never promote its peer.
@@ -217,7 +261,7 @@ def reconcile(nodes, state, token, path):
                 raise RuntimeError(
                     "promoted process changed, refusing to reparent replicas"
                 )
-            print(f"promoted {target} after provider confirmed {primary} off")
+            print(f"promoted {target}, former primary {primary} {evidence}")
             primary = target
         elif leaders != [primary] or runs[primary] != state["runs"][primary]:
             raise RuntimeError("unexpected writable process, refusing to reconfigure")
@@ -247,7 +291,16 @@ def reconcile(nodes, state, token, path):
             raise RuntimeError(f"could not attach {node}")
         print(f"attached {node} to {primary}")
     if healthy:
-        save(path, dict(nodes=nodes, primary=primary, runs=runs, observed=time.time()))
+        save(
+            path,
+            dict(
+                nodes=nodes,
+                primary=primary,
+                runs=runs,
+                observed=time.time(),
+                boot_id=live[primary].get("host_boot_id", ""),
+            ),
+        )
     return healthy
 
 

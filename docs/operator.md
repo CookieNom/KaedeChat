@@ -1821,7 +1821,14 @@ sudo journalctl -u kaede-recovery.service -n 30
 The timer checks every five seconds after each pass. Keep the controller
 state on persistent storage. Promotion requires a healthy observation within
 three minutes, both surviving replica processes with matching offsets and
-replication history, and two provider confirmations that the old host is off.
+replication history, and two matching checks that the old writer is gone.
+For an unreachable host, both checks must confirm power off through Hetzner.
+If the host rebooted between passes, both checks must show the same new
+Linux boot ID and the same new read-only Dragonfly process in its initial
+quarantine. The controller then promotes a surviving replica and attaches
+the returning host to it. After updating the controller, allow one healthy
+pass to record the primary's boot ID. A container restart alone does not
+qualify for automatic promotion.
 A partition, a paused process, ambiguous promotion or conflicting writable
 roles requires investigation. Monitor failed passes. If the controller is
 down, existing traffic can continue but automatic promotion stops.
