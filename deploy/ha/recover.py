@@ -317,6 +317,8 @@ def garage_start(node):
 def repair_storage(nodes, path, token=None):
     # Never change layout, clear a repair queue or discard missing blocks.
     previous = json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(previous, dict):
+        raise ValueError("invalid Garage recovery state")
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         starts = dict(zip(nodes, pool.map(garage_start, nodes)))
     missing = [n for n in nodes if not starts[n]]
@@ -347,9 +349,29 @@ def repair_storage(nodes, path, token=None):
             or any(f"{addr}:3901" not in status for addr in nodes.values())
         ):
             raise RuntimeError("waiting for Garage membership")
-    for job in ("tables", "blocks"):
+    # An accepted repair can run for hours. Resume at the first unconfirmed
+    # request on each host, only while the entire cohort is unchanged.
+    accepted = {}
+    if previous.get("nodes") == nodes and previous.get("starts") == starts:
+        accepted = previous.get("accepted", {})
+        if not isinstance(accepted, dict) or not all(
+            n in nodes and job in ("tables", "blocks") for n, job in accepted.items()
+        ):
+            raise ValueError("invalid Garage repair progress")
+    failures = []
+    for job, prerequisite in (("tables", None), ("blocks", "tables")):
         for node in nodes:
-            ssh(node, f"docker exec garage /garage repair --yes {job}")
+            if accepted.get(node) != prerequisite:
+                continue
+            try:
+                ssh(node, f"docker exec garage /garage repair --yes {job}")
+            except (OSError, subprocess.SubprocessError):
+                failures.append(f"{node} ({job})")
+                continue
+            accepted[node] = job
+            save(path, dict(current, accepted=accepted))
+    if failures:
+        raise RuntimeError("unconfirmed Garage repair requests: " + ", ".join(failures))
     save(path, current)
     print("requested Garage table and block reconciliation")
 

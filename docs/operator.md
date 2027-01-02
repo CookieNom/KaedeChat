@@ -1835,6 +1835,9 @@ down, existing traffic can continue but automatic promotion stops.
 
 Returning replicas follow the recorded primary. After a Garage restart the
 controller requests table and block repair once all members are visible.
+If a request fails, the controller continues on other hosts and retries
+unconfirmed requests on the next pass. A new Garage restart resets this
+progress for all three hosts. Acceptance only means the repair was queued.
 Verify actual convergence with the checks above. Replacement disks, changed
 server IDs, full-cluster loss and lost controller state require manual
 recovery. Stop the timer before maintenance and verify the authoritative

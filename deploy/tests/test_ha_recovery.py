@@ -239,6 +239,49 @@ class RecoveryTest(unittest.TestCase):
                 ],
             )
 
+    def test_garage_resumes_only_unconfirmed_repairs_until_next_restart(self):
+        path = self.path.with_name("garage.json")
+        members = " ".join(f"{addr}:3901" for addr in self.nodes.values())
+        requests = []
+        starts = dict.fromkeys(self.nodes, "boot")
+        fail_first_host = True
+
+        def remote(node, command):
+            if command.endswith(" status"):
+                return members
+            requests.append((node, command.split()[-1]))
+            if node == "1" and fail_first_host:
+                raise TimeoutError
+
+        with (
+            patch.object(recover, "garage_start", side_effect=starts.get),
+            patch.object(recover, "ssh", side_effect=remote),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "1"):
+                recover.repair_storage(self.nodes, path)
+            self.assertEqual(
+                requests,
+                [
+                    ("1", "tables"),
+                    ("2", "tables"),
+                    ("3", "tables"),
+                    ("2", "blocks"),
+                    ("3", "blocks"),
+                ],
+            )
+            # Resume from disk after a controller restart, even if inventory
+            # order changed. The failed host must retry tables before blocks.
+            fail_first_host = False
+            requests.clear()
+            recover.repair_storage(dict(reversed(self.nodes.items())), path)
+            self.assertEqual(requests, [("1", "tables"), ("1", "blocks")])
+            starts["3"] = "new"
+            requests.clear()
+            recover.repair_storage(self.nodes, path)
+            self.assertEqual(
+                requests, [(n, job) for job in ("tables", "blocks") for n in self.nodes]
+            )
+
     def test_uncertain_promotion_never_reparents_or_elects_another_replica(self):
         with (
             patch.object(recover, "snapshot", return_value=self.live),
