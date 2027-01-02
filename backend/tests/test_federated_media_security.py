@@ -82,14 +82,14 @@ class CacheSession:
         cached: object | None,
         *,
         total: int = 0,
-        reservation: RemoteMediaOrphan | None = None,
+        lease_expired: bool = False,
         photodna_report: int | None = None,
         photodna_reports: list[int | None] | None = None,
         cached_variants: list[RemoteMediaCache] | None = None,
     ) -> None:
         self.cached = cached
         self.total = total
-        self.reservation = reservation
+        self.lease_expired = lease_expired
         self.photodna_report = photodna_report
         self.photodna_reports = list(photodna_reports or [])
         self.cached_variants = cached_variants or []
@@ -109,7 +109,7 @@ class CacheSession:
             return None
         if model is media_api.RemoteMediaCache:
             self.cache_gets += 1
-            return self.cached if self.cache_gets > 1 else None
+            return self.cached if not _kwargs.get("with_for_update") else None
         if model is media_api.RemoteMediaOrphan:
             return None
         if model is media_api.Message:
@@ -124,7 +124,7 @@ class CacheSession:
                 return self.photodna_reports.pop(0)
             return self.photodna_report
         if "FROM remote_media_orphans" in str(statement) and "sum(" not in str(statement):
-            return self.reservation
+            return None if self.lease_expired else self.added[0]
         return self.total if "sum(remote_media_cache.size)" in str(statement) else None
 
     async def execute(self, statement: object) -> None:
@@ -471,7 +471,8 @@ async def test_spool_scan_upload_pipeline_behavior(
     assert isinstance(session.added[0], media_api.RemoteMediaOrphan)
     reservation = cast(RemoteMediaOrphan, session.added[0])
     assert reservation.next_retry_at > media_jobs.datetime.now(media_jobs.UTC)
-    assert uploads == [(f"beta.localhost/7/{variant}/{digest}", len(body), content_type, body)]
+    assert reservation.object_key.startswith(f"beta.localhost/7/{variant}/{digest}.")
+    assert uploads == [(reservation.object_key, len(body), content_type, body)]
     assert captured_path is not None
     assert not await anyio.Path(captured_path).exists()
     assert signed_query == {
@@ -682,7 +683,9 @@ async def test_remote_media_cache_ceiling_emits_operator_metric(
     enqueue.assert_awaited_once_with(media_api.media_cache_gc)
 
 
-async def test_retry_refreshes_an_expired_orphan_reservation_before_put(
+@pytest.mark.parametrize("race", ["late_delete", "expired", "concurrent_refresh"])
+async def test_cache_upload_isolated_from_prior_deletes_and_lost_leases(
+    race: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     body = b"\x89PNG\r\n\x1a\n" + (b"r" * 700)
@@ -694,17 +697,16 @@ async def test_retry_refreshes_an_expired_orphan_reservation_before_put(
         stream=ChunkStream([body]),
         request=httpx.Request("GET", "https://beta.localhost/media"),
     )
-    before = media_jobs.datetime.now(media_jobs.UTC)
-    reservation = RemoteMediaOrphan(
-        object_key=key,
-        size=len(body),
-        attempts=1,
-        last_error="prior worker stopped",
-        next_retry_at=before - media_jobs.timedelta(minutes=1),
-        created_at=before - media_jobs.timedelta(minutes=10),
-    )
+
+    class UploadSession(CacheSession):
+        async def get(self, model: object, _key: object, **kwargs: object) -> object | None:
+            if model is RemoteMediaCache and self.commits == 1 and race == "concurrent_refresh":
+                return SimpleNamespace(object_key=key + ".other")
+            return await super().get(model, _key, **kwargs)
+
     cached = SimpleNamespace(object_key=key)
-    session = CacheSession(cached, reservation=reservation)
+    session = UploadSession(cached, lease_expired=race == "expired")
+    objects = {key}
     put_file = AsyncMock()
     install_direct_file_io(monkeypatch)
 
@@ -720,8 +722,10 @@ async def test_retry_refreshes_an_expired_orphan_reservation_before_put(
             pass
 
         async def put_file(self, *args: object, **kwargs: object) -> None:
-            assert reservation.next_retry_at > before
-            assert reservation.last_error is None
+            reservation = cast(RemoteMediaOrphan, session.added[0])
+            assert reservation.object_key == args[1]
+            objects.add(reservation.object_key)
+            cached.object_key = reservation.object_key
             assert session.commits == 1
             await put_file(*args, **kwargs)
 
@@ -733,24 +737,30 @@ async def test_retry_refreshes_an_expired_orphan_reservation_before_put(
     monkeypatch.setattr(media_api, "S3Storage", Storage)
     monkeypatch.setattr(media_api, "enqueue_best_effort", AsyncMock())
 
-    assert (
-        await media_api.cache_remote_media(
-            cast(Any, session),
-            cast(Any, media_settings()),
-            origin_domain="beta.localhost",
-            attachment_id=7,
-            variant="original",
-        )
-        is cached
+    upload = media_api.cache_remote_media(
+        cast(Any, session),
+        cast(Any, media_settings()),
+        origin_domain="beta.localhost",
+        attachment_id=7,
+        variant="original",
     )
-    assert reservation.next_retry_at > before
-    assert reservation.last_error is None
+    if race != "late_delete":
+        with pytest.raises(HTTPException) as raised:
+            await upload
+        assert raised.value.status_code == 503
+        assert session.commits == 1
+        assert not session.executed
+        return
+    assert await upload is cached
+    objects.remove(key)  # Earlier DELETE completes after identical bytes were republished.
+    assert cached.object_key in objects
     assert session.commits == 2
-    assert session.added == []
     put_file.assert_awaited_once()
 
 
+@pytest.mark.parametrize("generation", [None, "", "." + "a" * 32])
 async def test_refresh_reloads_cache_after_gc_budget_lock_before_reusing_object(
+    generation: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     body = b"\x89PNG\r\n\x1a\n" + (b"g" * 700)
@@ -763,16 +773,8 @@ async def test_refresh_reloads_cache_after_gc_budget_lock_before_reusing_object(
         request=httpx.Request("GET", "https://beta.localhost/media"),
     )
     before = media_jobs.datetime.now(media_jobs.UTC)
-    reservation = RemoteMediaOrphan(
-        object_key=key,
-        size=len(body),
-        attempts=1,
-        last_error="GC took ownership of the old cache object",
-        next_retry_at=before - media_jobs.timedelta(minutes=1),
-        created_at=before - media_jobs.timedelta(minutes=10),
-    )
     stale = SimpleNamespace(object_key=key, size=len(body))
-    refreshed = SimpleNamespace(object_key=key, size=len(body))
+    refreshed = SimpleNamespace(object_key=key + (generation or ""), size=len(body))
 
     class GcRaceSession:
         def __init__(self) -> None:
@@ -792,10 +794,9 @@ async def test_refresh_reloads_cache_after_gc_budget_lock_before_reusing_object(
                     if not self.budget_locked:
                         self.prelock_cache_gets += 1
                         return stale
-                    # GC deleted the cache row before this worker acquired the
-                    # budget lock. The old identity-map value must not be used.
-                    return None
-                return refreshed
+                    # The live row may have been evicted or replaced while waiting.
+                    return refreshed if generation is not None else None
+                return None if _kwargs.get("with_for_update") else refreshed
             raise AssertionError("unexpected model lookup")
 
         async def scalar(self, statement: object) -> object:
@@ -804,7 +805,7 @@ async def test_refresh_reloads_cache_after_gc_budget_lock_before_reusing_object(
                 self.budget_locked = True
                 return True
             if "FROM remote_media_orphans" in rendered and "sum(" not in rendered:
-                return reservation
+                return self.new_key
             if "sum(remote_media_cache.size)" in rendered:
                 return 0
             return None
@@ -813,7 +814,10 @@ async def test_refresh_reloads_cache_after_gc_budget_lock_before_reusing_object(
             return None
 
         def add(self, _value: object) -> None:
-            raise AssertionError("the existing crash reservation should be refreshed")
+            assert isinstance(_value, RemoteMediaOrphan)
+            assert _value.next_retry_at > before
+            self.new_key = _value.object_key
+            refreshed.object_key = self.new_key
 
         async def commit(self) -> None:
             self.commits += 1
@@ -859,10 +863,14 @@ async def test_refresh_reloads_cache_after_gc_budget_lock_before_reusing_object(
         is refreshed
     )
     assert session.prelock_cache_gets == 0
-    assert session.cache_gets == 2
+    if generation is not None:
+        assert refreshed.object_key == key + generation
+        assert session.commits == 1
+        put_file.assert_not_awaited()
+        return
+    assert session.cache_gets == 3
     assert session.commits == 2
-    assert reservation.next_retry_at > before
-    assert reservation.last_error is None
+    assert refreshed.object_key != key
     put_file.assert_awaited_once()
 
 
@@ -880,7 +888,7 @@ async def test_failed_cache_swap_never_deletes_the_still_referenced_old_object(
 
     class SwapSession:
         def __init__(self) -> None:
-            self.scalar_values = iter([True, 128, 0, None, True, True])
+            self.scalar_values = iter([True, 128, 0, True, True, "claimed"])
             self.execute_count = 0
             self.commits = 0
             self.rollbacks = 0

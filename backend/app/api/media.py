@@ -2643,7 +2643,7 @@ async def cache_remote_media(
         if await cache_pressure(settings):
             raise HTTPException(status_code=503, detail={"code": "MEDIA_STORAGE_UNAVAILABLE"})
         digest = digest_builder.hexdigest()
-        cache_key = f"{origin_domain}/{attachment_id}/{variant}/{digest}"
+        key_prefix = f"{origin_domain}/{attachment_id}/{variant}/{digest}"
         storage = S3Storage(settings)
         # Serialize reservations and eviction. Orphans remain charged until
         # their physical DELETE succeeds, so the ceiling reflects object-store
@@ -2683,13 +2683,16 @@ async def cache_remote_media(
             )
             or 0
         )
-        reservation = await session.scalar(
-            select(RemoteMediaOrphan)
-            .where(RemoteMediaOrphan.object_key == cache_key)
-            .with_for_update()
-        )
+        # Reuse only a still-referenced generation. A timed-out DELETE of an
+        # orphan can finish after a retry has uploaded the same digest again.
+        if existing_key == key_prefix or (
+            existing_key is not None and existing_key.startswith(key_prefix + ".")
+        ):
+            cache_key = existing_key
+        else:
+            cache_key = f"{key_prefix}.{secrets.token_hex(16)}"
         needs_new_object = cache_key != existing_key
-        reservation_bytes = received if needs_new_object and reservation is None else 0
+        reservation_bytes = received if needs_new_object else 0
         if referenced_bytes + orphan_bytes + reservation_bytes > settings.media_remote_cache_bytes:
             await increment_metric(redis, "federation_remote_media_cache_quota_rejections")
             await enqueue_best_effort(media_cache_gc)
@@ -2702,25 +2705,13 @@ async def cache_remote_media(
             reservation_deadline = datetime.now(UTC) + timedelta(
                 seconds=REMOTE_MEDIA_UPLOAD_RESERVATION_SECONDS
             )
-            if reservation is None:
-                session.add(
-                    RemoteMediaOrphan(
-                        object_key=cache_key,
-                        size=received,
-                        # The orphan row is first a crash-recovery reservation.
-                        # Do not let the sweeper race the PUT/cache-row swap; a
-                        # dead worker becomes collectible after this bounded lease.
-                        next_retry_at=reservation_deadline,
-                    )
+            session.add(
+                RemoteMediaOrphan(
+                    object_key=cache_key,
+                    size=received,
+                    next_retry_at=reservation_deadline,
                 )
-            else:
-                if reservation.size != received:
-                    raise RuntimeError("remote media reservation size changed")
-                # A retry may have found an expired crash reservation. Refresh
-                # it while holding both the budget advisory lock and row lock,
-                # then commit before PUT so the sweeper cannot delete in flight.
-                reservation.next_retry_at = reservation_deadline
-                reservation.last_error = None
+            )
             # Commit the reservation before bytes are written. If this worker
             # dies during/after PUT, the deletion sweep still knows the exact
             # key and keeps its bytes inside the hard physical budget.
@@ -2775,6 +2766,28 @@ async def cache_remote_media(
                 origin_domain=origin_domain,
                 attachment_id=attachment_id,
             )
+            if needs_new_object:
+                # The upload released the budget lock. Never publish after GC
+                # claimed the lease or another fetch replaced our starting row.
+                current = await session.get(
+                    RemoteMediaCache,
+                    (origin_domain, attachment_id, variant),
+                    populate_existing=True,
+                    with_for_update=True,
+                )
+                if (current.object_key if current else None) != existing_key:
+                    raise StorageError("remote cache changed during upload")
+                claimed = await session.scalar(
+                    delete(RemoteMediaOrphan)
+                    .where(
+                        RemoteMediaOrphan.object_key == cache_key,
+                        RemoteMediaOrphan.next_retry_at > datetime.now(UTC),
+                        RemoteMediaOrphan.attempts == 0,
+                    )
+                    .returning(RemoteMediaOrphan.object_key)
+                )
+                if claimed is None:
+                    raise StorageError("remote cache reservation expired")
             stored_at = datetime.now(UTC)
             expires_at = stored_at + timedelta(days=settings.media_remote_cache_ttl_days)
             if existing_key is not None and existing_key != cache_key:
@@ -2811,9 +2824,6 @@ async def cache_remote_media(
                         "expires_at": expires_at,
                     },
                 )
-            )
-            await session.execute(
-                delete(RemoteMediaOrphan).where(RemoteMediaOrphan.object_key == cache_key)
             )
             await session.commit()
         except StorageError as exc:
