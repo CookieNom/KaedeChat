@@ -28,6 +28,7 @@ final class _AuthScreenState extends ConsumerState<AuthScreen> {
       text: widget.initialInstance?.trim().isNotEmpty == true
           ? widget.initialInstance!.trim()
           : 'kaede.chat');
+  final _scroll = ScrollController();
   final identifier = TextEditingController();
   final password = TextEditingController();
   final username = TextEditingController();
@@ -49,6 +50,7 @@ final class _AuthScreenState extends ConsumerState<AuthScreen> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     instance.dispose();
     identifier.dispose();
     password.dispose();
@@ -383,9 +385,14 @@ final class _AuthScreenState extends ConsumerState<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(mobileControllerProvider);
+    ref.listen(mobileControllerProvider.select((state) => state.error),
+        (_, error) {
+      if (error != null && _scroll.hasClients) _scroll.jumpTo(0);
+    });
     return Scaffold(
       body: SafeArea(
         child: CustomScrollView(
+          controller: _scroll,
           slivers: [
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
@@ -421,6 +428,51 @@ final class _AuthScreenState extends ConsumerState<AuthScreen> {
                     ],
                   ),
                   SizedBox(height: 34),
+                  if (state.error case final error?) ...[
+                    Semantics(
+                      liveRegion: true,
+                      child: Container(
+                        padding: EdgeInsets.all(13),
+                        decoration: BoxDecoration(
+                          color: context.kaede.dangerSoft,
+                          borderRadius:
+                              BorderRadius.circular(KaedeRadius.medium),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.error_outline_rounded,
+                                size: 17, color: context.kaede.danger),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                error,
+                                style: TextStyle(
+                                  color: context.kaede.danger,
+                                  fontSize: 13,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (state.canRetryRestore)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          onPressed: _submitting
+                              ? null
+                              : ref
+                                  .read(mobileControllerProvider.notifier)
+                                  .retryRestore,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: Text(L10n.of(context).ui_retry_8036af59),
+                        ),
+                      ),
+                    SizedBox(height: 18),
+                  ],
                   if (widget.notice case final notice?) ...[
                     Container(
                       padding: EdgeInsets.all(12),
@@ -558,34 +610,6 @@ final class _AuthScreenState extends ConsumerState<AuthScreen> {
                       title: Text(L10n.of(context)
                           .ui_i_agree_to_this_server_s_terms_of_service_and_0b72cb35),
                       controlAffinity: ListTileControlAffinity.leading,
-                    ),
-                  ],
-                  if (state.error case final error?) ...[
-                    SizedBox(height: 18),
-                    Container(
-                      padding: EdgeInsets.all(13),
-                      decoration: BoxDecoration(
-                        color: context.kaede.dangerSoft,
-                        borderRadius: BorderRadius.circular(KaedeRadius.medium),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(Icons.error_outline_rounded,
-                              size: 17, color: context.kaede.danger),
-                          SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              error,
-                              style: TextStyle(
-                                color: context.kaede.danger,
-                                fontSize: 13,
-                                height: 1.35,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                   ],
                   SizedBox(height: 26),

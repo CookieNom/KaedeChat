@@ -25,7 +25,15 @@ def find_main(repo, sha):
         response = subprocess.check_output(["gh", "api", url], timeout=30)
         runs = json.loads(response)["workflow_runs"]
         if runs and eligible(runs[0], repo, sha):
-            return int(runs[0]["id"])
+            # A successful branch run can have skipped entire client suites.
+            run_id = int(runs[0]["id"])
+            url = f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
+            result = json.loads(subprocess.check_output(["gh", "api", url], timeout=30))
+            jobs = result["jobs"]
+            if jobs and len(jobs) == result["total_count"] and all(
+                job["conclusion"] == "success" for job in jobs
+            ):
+                return run_id
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         print("Could not confirm a matching main run.")
     return None

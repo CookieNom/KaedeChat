@@ -5,6 +5,7 @@
 !deploy/.env.alpha
 !deploy/.env.beta
 !deploy/.env.schema
+.gvs5h/
 .venv/
 __pycache__/
 *.py[cod]

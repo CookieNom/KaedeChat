@@ -26,6 +26,7 @@ final class KaedeException implements Exception {
   });
 
   factory KaedeException.fromDio(DioException error) {
+    if (error.error case final KaedeException cause) return cause;
     final response = error.response;
     final raw = response?.data;
     final body = raw is Map

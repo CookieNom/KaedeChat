@@ -155,8 +155,13 @@ final class KaedeApiClient {
 
   Future<void> clearRelayPushState() => _vault.clearRelayPushState();
 
+  bool _restoredExpired = false;
+  bool get restoredExpired => _restoredExpired;
+
   Future<SessionTokens?> restore() async {
-    _tokens = await _vault.read();
+    final session = await _vault.readSession();
+    _restoredExpired = session.expired;
+    _tokens = session.tokens;
     _selectedInstance = _tokens?.instance;
     if (_selectedInstance case final instance?) {
       _dio.options.baseUrl = 'https://${instance.value}';
@@ -179,13 +184,15 @@ final class KaedeApiClient {
       _sessionGeneration += 1;
     }
     _expiredRelay = null;
+    _restoredExpired = false;
     _tokens = tokens;
     _selectedInstance = tokens.instance;
     _dio.options.baseUrl = 'https://${tokens.instance.value}';
     await _vault.write(tokens);
   }
 
-  Future<void> clearTokens({int? expectedGeneration}) async {
+  Future<void> clearTokens(
+      {int? expectedGeneration, bool expired = false}) async {
     if (expectedGeneration != null &&
         expectedGeneration != _sessionGeneration) {
       return;
@@ -193,7 +200,8 @@ final class KaedeApiClient {
     _sessionGeneration += 1;
     _tokens = null;
     _closeFileClient();
-    await _vault.clear();
+    _restoredExpired = expired;
+    await _vault.clear(expired: expired);
   }
 
   Future<Map<String, Object?>> getJson(
@@ -747,8 +755,20 @@ final class KaedeApiClient {
       request.extra['kaedeRetried'] = true;
       request.headers['Authorization'] = 'Bearer ${tokens.accessToken}';
       handler.resolve(await _dio.fetch<Object?>(request));
-    } on Object {
-      handler.next(error);
+    } on DioException catch (retryError) {
+      handler.next(retryError);
+    } on Object catch (cause) {
+      // Forward the refresh failure, not the original access-token 401.
+      handler.next(DioException(
+        requestOptions: request,
+        error: cause is KaedeException
+            ? cause
+            : const KaedeException(
+                code: 'REFRESH_UNAVAILABLE',
+                message: 'The session could not be refreshed right now.',
+                status: 503,
+              ),
+      ));
     }
   }
 
@@ -847,7 +867,13 @@ final class KaedeApiClient {
           status: 401,
         );
       }
-      if (response.statusCode == 401) {
+      // A proxy can also return 401. Only the home server's explicit
+      // rejection of the refresh token authorizes credential removal.
+      final body = response.data;
+      final detail = body?['detail'];
+      if (response.statusCode == 401 &&
+          (detail is Map ? detail['code'] : body?['code']) ==
+              'INVALID_REFRESH_TOKEN') {
         RelayPushState? retired;
         try {
           retired = await _vault.readRelayPushState();
@@ -858,7 +884,7 @@ final class KaedeApiClient {
             retired?.home == current.instance) {
           _expiredRelay = retired;
         }
-        await clearTokens(expectedGeneration: generation);
+        await clearTokens(expectedGeneration: generation, expired: true);
         if (_tokens == null && _sessionGeneration == generation + 1) {
           _sessionExpired.add(null);
         }
@@ -875,7 +901,6 @@ final class KaedeApiClient {
           status: response.statusCode ?? 503,
         );
       }
-      final body = response.data;
       final access = body?['access_token'];
       final refresh = body?['refresh_token'];
       if (access is! String || refresh is! String) {

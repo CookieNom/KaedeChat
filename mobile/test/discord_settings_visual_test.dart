@@ -18,6 +18,7 @@ import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/application_installations.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/domain/presence_control.dart';
+import 'package:kaede_mobile/src/features/auth/auth_screen.dart';
 import 'package:kaede_mobile/src/features/auth/push_onboarding.dart';
 import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart';
 import 'package:kaede_mobile/src/features/guild/onboarding_screen.dart';
@@ -677,6 +678,37 @@ void main() {
       expect(taps, 1);
     });
   }
+
+  testWidgets('saved login problems are visible before the sign-in fields',
+      (tester) async {
+    final user = fixtureUser();
+    final controller = await fixtureController(fixtureGuild(user), user, []);
+    const vault = SessionVault();
+    await vault.clear(expired: true);
+    await controller.restore();
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [mobileControllerProvider.overrideWith((ref) => controller)],
+      child: MaterialApp(theme: kaedeTheme(), home: const AuthScreen()),
+    ));
+    for (final size in [const Size(360, 360), const Size(1280, 800)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpAndSettle();
+      expect(find.text('Your session expired. Sign in again.').hitTestable(),
+          findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    await vault.storage.write(key: 'kaede.active-session.v1', value: '{');
+    await controller.restore();
+    await tester.pumpAndSettle();
+    expect(find.text('Retry').hitTestable(), findsOneWidget);
+    await vault.clear();
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsNothing);
+    expect(controller.currentState.error, isNull);
+  });
 
   testWidgets('new account can defer push onboarding without being asked again',
       (tester) async {

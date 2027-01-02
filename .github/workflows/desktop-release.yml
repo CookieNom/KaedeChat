@@ -270,8 +270,6 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/prepare-desktop-codecs
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with: { python-version: "3.13.15" }
       - id: dependencies
         shell: bash
         run: echo "lock=${{ hashFiles('desktop/Cargo.lock') }}" >> "$GITHUB_OUTPUT"
@@ -310,6 +308,7 @@ jobs:
         run: |
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend build
+      - uses: ./.github/actions/windows-sccache
       - name: Import Windows signing certificate
         shell: pwsh
         env:
@@ -357,6 +356,13 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" cargo +"$RUST_VERSION" tauri build \
             --config src-tauri/tauri.decoder.conf.json \
             --bundles nsis -- --locked
+      - name: Report Windows compiler cache usage
+        if: always() && runner.os == 'Windows' && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          & $env:RUSTC_WRAPPER --show-stats
+          & $env:RUSTC_WRAPPER --stop-server
       - name: Collect Windows release files
         shell: pwsh
         run: |

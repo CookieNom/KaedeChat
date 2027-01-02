@@ -106,6 +106,10 @@ final class RelayPushState {
       };
 }
 
+final class SessionReadException implements Exception {
+  const SessionReadException();
+}
+
 final class SessionVault {
   const SessionVault([
     this.storage = const FlutterSecureStorage(
@@ -123,24 +127,42 @@ final class SessionVault {
   static const _pushOptIn = 'kaede.push-opt-in.v1';
   final FlutterSecureStorage storage;
 
-  Future<SessionTokens?> read() async {
-    final encoded = await storage.read(key: _activeSession);
-    if (encoded == null) return null;
+  // Replace the credentials atomically on expiry. A subsequent login or
+  // explicit logout also replaces or removes the notice in the same slot.
+  static const _expired = 'kaede.session-expired.v1';
+
+  Future<({SessionTokens? tokens, bool expired})> readSession() async {
     try {
-      return SessionTokens.fromJson(
+      final encoded = await storage.read(key: _activeSession);
+      if (encoded == null || encoded == _expired) {
+        return (tokens: null, expired: encoded == _expired);
+      }
+      final tokens = SessionTokens.fromJson(
           Map<String, Object?>.from(jsonDecode(encoded) as Map));
+      return (tokens: tokens, expired: false);
     } on Object {
-      await clear();
-      return null;
+      // A locked store or unrecognized payload is not a sign-out.
+      throw const SessionReadException();
     }
   }
+
+  Future<SessionTokens?> read() async => (await readSession()).tokens;
 
   Future<void> write(SessionTokens tokens) =>
       storage.write(key: _activeSession, value: jsonEncode(tokens.toJson()));
 
-  Future<void> clear() async {
+  Future<void> clear({bool expired = false}) async {
     try {
-      await storage.delete(key: _activeSession);
+      if (expired) {
+        try {
+          await storage.write(key: _activeSession, value: _expired);
+        } on Object {
+          // A failed notice write must not retain a rejected token.
+          await storage.delete(key: _activeSession);
+        }
+      } else {
+        await storage.delete(key: _activeSession);
+      }
     } finally {
       // A push-plugin failure must not prevent the API from publishing expiry
       // after it has removed the login credentials.
@@ -175,7 +197,6 @@ final class SessionVault {
         Map<String, Object?>.from(jsonDecode(encoded) as Map),
       );
     } on Object {
-      await clearRelayPushState();
       return null;
     }
   }
@@ -201,11 +222,17 @@ final class SessionVault {
     }
   }
 
-  Future<String> installationId() async {
+  Future<String?> readInstallationId() async {
     final existing = await storage.read(key: _installationId);
     if (existing != null && Uuid.isValidUUID(fromString: existing)) {
       return existing;
     }
+    return null;
+  }
+
+  Future<String> installationId() async {
+    final existing = await readInstallationId();
+    if (existing != null) return existing;
     final created = const Uuid().v4();
     await storage.write(key: _installationId, value: created);
     return created;

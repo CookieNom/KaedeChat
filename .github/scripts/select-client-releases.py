@@ -1,4 +1,4 @@
-"""Select changed clients relative to each client's last published GitHub release."""
+"""Select clients for branch CI or compare each client with its last published release."""
 
 import argparse
 import json
@@ -59,6 +59,39 @@ def affected_clients(path):
     return set()
 
 
+def changed_paths(root, base):
+    # Treat renames as deletion plus addition to check both paths.
+    return subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],
+        cwd=root,
+    ).decode(errors="surrogateescape").split("\0")
+
+
+def branch_clients(root, base):
+    # PR checkout is GitHub's test merge, so diffing against its base includes
+    # the whole PR. A multi-commit push may need the old tip fetched separately.
+    if not base or base == "0" * 40:
+        return set(CLIENTS)
+    try:
+        if subprocess.run(["git", "cat-file", "-e", base], cwd=root).returncode:
+            subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", base],
+                           cwd=root, check=True)
+        paths = changed_paths(root, base)
+    except subprocess.CalledProcessError:
+        print("::warning::Could not compare branch changes. Running all client builds.")
+        return set(CLIENTS)
+
+    clients = set()
+    for path in paths:
+        # Changes to CI itself still run workflow validation and script tests.
+        if path.startswith(".github/"):
+            continue
+        if path in ("Makefile", "desktop/tool/prepare_codecs.py"):
+            return set(CLIENTS)
+        clients.update(affected_clients(path))
+    return clients
+
+
 def select_releases(root, releases, tag):
     current = version(tag)
     if current is None:
@@ -89,10 +122,7 @@ def select_releases(root, releases, tag):
             changed[client] = True
             continue
         if previous not in diffs:
-            paths = subprocess.check_output([
-                "git", "diff", "--name-only", "--no-renames", "-z",
-                f"refs/tags/{previous}", "HEAD", "--",
-            ], cwd=root).decode().split("\0")
+            paths = changed_paths(root, f"refs/tags/{previous}")
             diffs[previous] = set().union(*(affected_clients(path) for path in paths))
         changed[client] = client in diffs[previous]
     return changed, baselines
@@ -100,9 +130,18 @@ def select_releases(root, releases, tag):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--releases", type=Path, required=True, help="gh api --paginate --slurp output")
-    parser.add_argument("--tag", required=True)
+    parser.add_argument("--branch-base", help="Select CI builds against the PR base or previous push SHA")
+    parser.add_argument("--releases", type=Path, help="gh api --paginate --slurp output")
+    parser.add_argument("--tag")
     args = parser.parse_args()
+    if args.branch_base is not None:
+        clients = branch_clients(Path.cwd(), args.branch_base)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for client in CLIENTS:
+                print(f"{client}={str(client in clients).lower()}", file=output)
+        return
+    if not args.releases or not args.tag:
+        parser.error("--releases and --tag are required for release selection")
     releases = [release for page in json.loads(args.releases.read_text()) for release in page]
     changed, baselines = select_releases(Path.cwd(), releases, args.tag)
     outputs = {client: str(value).lower() for client, value in changed.items()}

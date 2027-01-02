@@ -158,8 +158,21 @@ Future<bool> authenticatePushWake(
   }
 }
 
-Future<bool> _trustedRelayWake(OpaquePushWake wake, SessionVault vault) async =>
-    authenticatePushWake(wake, await vault.readRelayPushState());
+Future<bool> _trustedRelayWake(OpaquePushWake wake, SessionVault vault) async {
+  try {
+    return await authenticatePushWake(wake, await vault.readRelayPushState());
+  } on Object {
+    return false;
+  }
+}
+
+Future<String?> _notificationAccount() async {
+  try {
+    return (await const SessionVault().read())?.accountKey;
+  } on SessionReadException {
+    return null;
+  }
+}
 
 final class PushNotificationEnvelope {
   const PushNotificationEnvelope({
@@ -469,7 +482,7 @@ Future<void> notificationActionBackgroundHandler(
   if (event?.action != SystemCallAction.decline) return;
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
-  final account = (await const SessionVault().read())?.accountKey;
+  final account = await _notificationAccount();
   if (account != null && Platform.isAndroid) {
     // Notifications posted before the native call UI upgrade can still invoke
     // this isolate. The signed-in controller owns token refresh and the action.
@@ -512,9 +525,11 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 Future<_PushRedemption> _redeemOpaqueWake(OpaquePushWake wake) async {
   final api =
       KaedeApiClient(vault: const SessionVault(), allowSessionRefresh: false);
-  final tokens = await api.restore();
-  if (tokens == null) return const _PushRedemption();
   try {
+    final tokens = await api.restore();
+    if (tokens == null) return const _PushRedemption();
+    final installationId = await const SessionVault().readInstallationId();
+    if (installationId == null) return const _PushRedemption();
     final Map<String, Object?> response;
     if (wake.version == 2) {
       final relayState = await api.relayPushState();
@@ -529,7 +544,7 @@ Future<_PushRedemption> _redeemOpaqueWake(OpaquePushWake wake) async {
             '/api/v1/users/@me/push-devices/notifications/redeem-wake'),
         expectedOrigin: tokens.instance.value,
         data: <String, Object?>{
-          'installation_id': await api.installationId(),
+          'installation_id': installationId,
           'version': wake.version,
           'route_id': wake.routeId,
           'event_token': wake.eventToken,
@@ -543,7 +558,7 @@ Future<_PushRedemption> _redeemOpaqueWake(OpaquePushWake wake) async {
         'POST',
         '/api/v1/users/@me/push-devices/notifications/redeem',
         data: <String, Object?>{
-          'installation_id': await api.installationId(),
+          'installation_id': installationId,
           'event_token': wake.eventToken,
         },
       ).timeout(const Duration(seconds: 8));
@@ -1199,8 +1214,7 @@ Future<void> _displayRedeemedNotification(
   PushNotificationEnvelope notification,
   String? accountKey,
 ) async {
-  const vault = SessionVault();
-  if (accountKey == null || (await vault.read())?.accountKey != accountKey) {
+  if (accountKey == null || await _notificationAccount() != accountKey) {
     return;
   }
   final id = stableNotificationId(
@@ -1225,7 +1239,7 @@ Future<void> _displayRedeemedNotification(
           callerName: callPayload.callerName,
           accountKey: accountKey,
         ) ||
-        (await vault.read())?.accountKey != accountKey) {
+        await _notificationAccount() != accountKey) {
       return;
     }
   }
@@ -1249,7 +1263,7 @@ Future<void> _displayRedeemedNotification(
   if (!Platform.isAndroid) return;
   final avatarPath = await _notificationAvatar(notification.senderAvatarUri);
   if (avatarPath == null ||
-      (await vault.read())?.accountKey != accountKey ||
+      await _notificationAccount() != accountKey ||
       !await _stillDelivered(local, id, payload)) {
     return;
   }
