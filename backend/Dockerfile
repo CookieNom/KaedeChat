@@ -70,6 +70,7 @@ RUN tar -xf /tmp/ffmpeg.tar.xz --strip-components=1 \
         --extra-ldflags="$(dpkg-buildflags --get LDFLAGS)" \
         --disable-network --disable-ffplay --disable-outdevs --disable-indevs --enable-indev=lavfi \
         --disable-protocols --enable-protocol=file,pipe --enable-zlib --enable-gpl \
+        --disable-v4l2-m2m --disable-filter=zmq,azmq,drawgraph,adrawgraph,v360,stereo3d,showfreqs,showvolume,waveform,headphone,dctdnoiz \
         --enable-libdav1d --enable-libwebp --enable-libx264 --enable-libzimg \
         --disable-encoders --enable-encoder=aac,libwebp,libx264,mpeg4,rawvideo,wrapped_avframe \
     && make -j4 ffmpeg ffprobe \
@@ -78,7 +79,7 @@ RUN tar -xf /tmp/ffmpeg.tar.xz --strip-components=1 \
     && install -m644 COPYING.* /pkg/usr/share/doc/ffmpeg/ \
     && mkdir /pkg/DEBIAN debian && touch debian/control \
     && deps=$(dpkg-shlibdeps -O /pkg/usr/bin/ffmpeg /pkg/usr/bin/ffprobe) \
-    && printf '%s\n' 'Package: ffmpeg' "Version: 7:$(cat RELEASE)-0kaede1" \
+    && printf '%s\n' 'Package: ffmpeg' "Version: 7:$(cat RELEASE)-0kaede2" \
         "Architecture: $(dpkg --print-architecture)" 'Maintainer: KaedeChat' \
         "Depends: ${deps#shlibs:Depends=}" \
         'Description: FFmpeg for file-based media processing' > /pkg/DEBIAN/control \
@@ -89,9 +90,11 @@ FROM python-base AS runtime
 # The container runtime mounts volumes. Drop the unused setuid mount helpers.
 RUN --mount=from=vips,source=/tmp/vips.deb,target=/tmp/vips.deb \
     --mount=from=ffmpeg,source=/tmp/ffmpeg.deb,target=/tmp/ffmpeg.deb \
-    apt-get update \
+    apt-get update --error-on=any \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install --no-install-recommends -y /tmp/ffmpeg.deb /tmp/vips.deb libgomp1 util-linux \
     && dpkg --purge mount \
+    && python -m pip uninstall -y pip \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=production-dependencies /opt/venv /opt/venv

@@ -22,6 +22,17 @@ for tool in ("ffmpeg", "ffprobe"):
     protocols = {line.strip() for line in listing.splitlines() if line.startswith("  ")}
     assert protocols == {"file", "pipe"}, (tool, protocols)
 
+# Keep the optional FFmpeg components excluded by the image security review out of the runtime.
+listing = subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"], text=True)
+filters = {line.split()[1] for line in listing.splitlines() if "->" in line}
+excluded = {
+    "zmq", "azmq", "drawgraph", "adrawgraph", "v360", "stereo3d",
+    "showfreqs", "showvolume", "waveform", "headphone", "dctdnoiz",
+}
+assert {"scale", "tonemap", "zscale"} <= filters
+assert not filters & excluded, filters & excluded
+assert "v4l2m2m" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-codecs"], text=True)
+
 for codec in ("JPEG", "PNG", "GIF", "WEBP"):
     source = io.BytesIO()
     Image.new("RGB", (64, 32), "red").save(source, format=codec)
