@@ -5,6 +5,9 @@ import sys
 from typing import Any
 
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+from redis.exceptions import ReadOnlyError
 
 # Linux applies USER_TIMEOUT to unacknowledged writes. Keepalives also
 # cover the case where a peer acknowledged a request before disappearing.
@@ -30,7 +33,15 @@ def configure_postgres_socket(connection: Any, _record: object) -> None:
         sock.setsockopt(socket.IPPROTO_TCP, key, value)
 
 
-BROKER_TCP: dict[str, Any] = {"socket_keepalive": True, "socket_keepalive_options": _KEEPALIVE}
+BROKER_TCP: dict[str, Any] = {
+    "socket_keepalive": True,
+    "socket_keepalive_options": _KEEPALIVE,
+    # Redis disconnects a failed socket even on the final attempt. Evict
+    # connections to a demoted primary so the next command resolves the
+    # endpoint again. Never replay an uncertain write or lease renewal.
+    "retry": Retry(NoBackoff(), retries=0),
+    "retry_on_error": [ReadOnlyError],
+}
 
 
 def broker_client(url: str, *, decode_responses: bool = False) -> Any:

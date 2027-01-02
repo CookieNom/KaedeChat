@@ -29,6 +29,10 @@ from app.core.worker_roles import TASK_ROLES, WorkerRouting
 
 logger = logging.getLogger(__name__)
 
+# A proxy may keep acknowledging TCP while a blocked XREADGROUP never
+# returns. Let the supervisor replace that worker and reclaim pending work.
+STREAM_REPLY_GRACE = 10
+
 # taskiq-redis 1.1.2 only XACKs. A MAXLEN cap can discard undelivered or
 # pending work. Remove exactly the entry acknowledged by our sole group.
 _ACK_AND_DELETE = """
@@ -111,6 +115,7 @@ class WorkerBroker(RedisStreamBroker):
         *,
         routing: WorkerRouting | None = None,
         queue_name: str = "taskiq",
+        xread_block: int = 2000,
         **kwargs: Any,
     ) -> None:
         self.routing = routing or WorkerRouting.resolve()
@@ -120,8 +125,10 @@ class WorkerBroker(RedisStreamBroker):
         self.ready_check: Callable[[], Awaitable[bool]] | None = None
         self.prefix = queue_name
         self.streams = self.routing.streams(queue_name)
+        kwargs.setdefault("socket_timeout", xread_block / 1000 + STREAM_REPLY_GRACE)
         super().__init__(
             url=url,
+            xread_block=xread_block,
             queue_name=self.streams[0] if self.streams else queue_name,
             consumer_id="0",
             additional_streams=dict.fromkeys(self.streams[1:], ">"),

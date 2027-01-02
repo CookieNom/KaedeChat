@@ -6,7 +6,11 @@ import socket
 import sys
 
 import pytest
+from redis.asyncio import Redis
+from redis.exceptions import ReadOnlyError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from app.core import task_worker
 from app.core.transport import broker_client
 from app.db.session import create_engine_and_sessionmaker
 
@@ -62,3 +66,52 @@ async def test_broker_socket():
     async with broker_client(url) as client, client.client() as single:
         assert await single.ping()
         assert_dead_peer_detection(single.connection._writer.get_extra_info("socket"))
+
+
+@pytest.mark.parametrize("worker", [False, True])
+async def test_demoted_connection_is_discarded_without_replaying_write(redis_scope, worker):
+    redis, key = redis_scope
+    url = os.environ["TEST_REDIS_URL"]
+    if worker:
+        client = Redis.from_pool(task_worker.WorkerBroker(url).connection_pool)
+    else:
+        client = broker_client(url)
+    async with client, client.client() as single:
+        # A reachable former primary can keep returning READONLY on the old
+        # socket even after the stable endpoint points at its replacement.
+        with pytest.raises(ReadOnlyError):
+            await single.eval(
+                "redis.call('INCR', KEYS[1]); return redis.error_reply('READONLY demoted')",
+                1,
+                key,
+            )
+        assert await redis.get(key) == "1"
+        assert not single.connection.is_connected
+        assert await single.incr(key) == 2
+
+
+async def test_worker_exits_stalled_read_even_if_peer_still_accepts_tcp(redis_scope, monkeypatch):
+    redis, stream = redis_scope
+    monkeypatch.setattr(task_worker, "STREAM_REPLY_GRACE", 0.2)
+    broker = task_worker.WorkerBroker(
+        os.environ["TEST_REDIS_URL"], queue_name=stream, xread_block=50
+    )
+    await broker.startup()
+    # The server accepts the read but the reply never reaches the worker.
+    broker.block = 0
+    messages = broker.listen()
+    try:
+        async with asyncio.timeout(3):
+            with pytest.raises(RedisTimeoutError):
+                await anext(messages)
+            await redis.xadd(stream, {"data": "after recovery"})
+            replacement = broker.listen()
+            try:
+                message = await anext(replacement)
+                assert message.data == b"after recovery"
+                await message.ack()
+            finally:
+                await replacement.aclose()
+    finally:
+        await messages.aclose()
+        await broker.shutdown()
