@@ -152,14 +152,23 @@ cp fixture.json "$report"
                 self.assertNotEqual(old.returncode, 0)
                 self.assertIn("ClamAV requires libxml2-16", old.stderr)
             xml["Version"] = "2.15.2+dfsg-0.1ubuntu0.3"
-            finding = {"Severity": "MEDIUM", "VulnerabilityID": "test-finding"}
+            finding = {"Severity": "CRITICAL", "VulnerabilityID": "test-finding"}
             runtime["Vulnerabilities"] = [finding]
+            unscored = run([inventory, runtime], vendors=False)
+            self.assertEqual(unscored.returncode, 0, unscored.stderr)
+            self.assertIn("unscored", unscored.stdout)
+            finding["CVSS"] = {"vendor": {"V3Score": 6.0}}
             self.assertEqual(run([inventory, runtime], vendors=False).returncode, 0)
-            for severity in ("HIGH", "CRITICAL"):
-                finding["Severity"] = severity
-                blocked = run([inventory, runtime], vendors=False)
-                self.assertNotEqual(blocked.returncode, 0)
-                self.assertIn("test-finding", blocked.stdout)
+            finding["Severity"] = "MEDIUM"
+            finding["CVSS"]["nvd"] = {"V2Score": 6.1, "V3Score": 5.5}
+            blocked = run([inventory, runtime], vendors=False)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("BLOCKING\tMEDIUM\ttest-finding", blocked.stdout)
+            for score in (-1, 11, "invalid"):
+                finding["CVSS"] = {"vendor": {"V4Score": score}}
+                invalid = run([inventory, runtime], vendors=False)
+                self.assertNotEqual(invalid.returncode, 0)
+                self.assertIn("invalid CVSS score", invalid.stderr)
 
             # A package list from another layer cannot stand in for Garage.
             (root / "pins.json").write_text(json.dumps({"garage": "example@sha256:" + "a" * 64}))
@@ -187,7 +196,7 @@ cp fixture.json "$report"
             rules = json.loads((script.parents[1] / "server-image-exceptions.json").read_text())
             postgres = rules["postgres"]["image"]
             (root / "pins.json").write_text(json.dumps({"postgres": postgres}))
-            tls = {"Severity": "CRITICAL", "VulnerabilityID": "CVE-2025-68121",
+            tls = {"Severity": "CRITICAL", "VulnerabilityID": "CVE-2025-68121", "CVSS": {"nvd": {"V3Score": 10}},
                    "PkgName": "stdlib", "InstalledVersion": "v1.24.6"}
             gosu = {"Type": "gobinary", "Target": "usr/local/bin/gosu", "Vulnerabilities": [tls]}
             reviewed = run([inventory, gosu])

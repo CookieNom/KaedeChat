@@ -217,6 +217,12 @@ are reported without failing. `make audit` runs this scan before the Python and
 JavaScript audits in disposable k3d clusters. The scan doesn't cover iOS
 CocoaPods, Android native dependencies, SDKs, or container OS packages.
 
+Server image scans use Trivy and apply the same strict threshold to the
+highest CVSS base score reported across providers and versions. The severity
+label is informational. The scan lists [reviewed matches](../EXCEPTIONS.md)
+separately. Missing inventories, malformed scores, scanner failures and secret
+matches still fail the check independently.
+
 To ignore a finding, add the package's exact name under its OSV ecosystem in
 [.github/osv-ignored-packages.json](../.github/osv-ignored-packages.json).
 There are two forms:

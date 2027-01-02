@@ -136,7 +136,8 @@ while IFS=$'\t' read -r role image; do
       failed=1
     fi
   fi
-  # Filter vulnerabilities here so severity never suppresses secret matches.
+  # Match the OSV audit's strict threshold using the highest reported
+  # base score across providers and CVSS versions. Secrets are independent.
   # Keep reviewed matches visible. Only the verified supplemental lock can
   # carry KaedeLockSHA256, even if the image contains another Cargo.lock.
   jq -r --slurpfile rules "$exceptions" --arg role "$role" --arg image "$image" '
@@ -144,14 +145,18 @@ while IFS=$'\t' read -r role image; do
     .Results[]? | . as $result |
     (if .Type == "cargo" then "Cargo.lock" else "image" end) as $source |
     .Vulnerabilities[]? |
-    select(.Severity == "HIGH" or .Severity == "CRITICAL") |
+    ([.CVSS | select(. != null) | to_entries[] | .value | to_entries[] |
+      select(.key | endswith("Score")) | .value |
+      if type == "number" and . >= 0 and . <= 10 then .
+      else error("invalid CVSS score") end] | max) as $score |
     .VulnerabilityID as $id |
     (if $rule.image == $image and $rule.type == $result.Type and $rule.target == $result.Target
         and $rule.lock_sha256 == $result.KaedeLockSHA256
         and ($rule.packages[.PkgName + "@" + .InstalledVersion] // [] | index($id)) != null
-     then ["REVIEWED"] else [] end) +
-    [.Severity, $id, .PkgName, .InstalledVersion, .FixedVersion, $source] | @tsv' "$report" > findings.tsv
-  awk -F '\t' '{print; if ($1 != "REVIEWED") blocked=1} END {exit blocked}' findings.tsv || failed=1
+     then ["REVIEWED"] elif $score > 6 then ["BLOCKING"] else ["INFO"] end) +
+    [.Severity, $id, .PkgName, .InstalledVersion, .FixedVersion, $source, ($score // "unscored")] |
+    @tsv' "$report" > findings.tsv
+  awk -F '\t' '{print; if ($1 == "BLOCKING") blocked=1} END {exit blocked}' findings.tsv || failed=1
   if ! jq -e 'all(.Results[]?; (.Secrets | length) == 0)' "$report" >/dev/null; then
     echo "Secret scan failed for $role on $arch (matches withheld)" >&2
     jq -r '[.Results[]?.Secrets[]? | .RuleID // "unknown" |

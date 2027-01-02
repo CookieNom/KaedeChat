@@ -1,5 +1,5 @@
 name: Scan server runtime images
-description: Require OS and language inventory and reject high and critical findings.
+description: Require complete inventory and reject secrets and unreviewed vulnerabilities above CVSS 6.0.
 inputs:
   vendors:
     description: Scan all digest-pinned infrastructure images instead of application images
