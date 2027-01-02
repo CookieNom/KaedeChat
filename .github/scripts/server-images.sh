@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 roles=(frontend backend capacity clamav livekit prometheus)
+if [[ "$1" == rehearse || "${SERVER_CNPG_BUILD_PATCHED:-}" == true ]]; then
+  roles+=(cnpg)
+fi
 prior_image() {
   case "$1" in
     capacity) echo "${CAPACITY_IMAGE:-}" ;;
@@ -24,7 +27,7 @@ case "$1" in
       if [[ "$role" == capacity ]]; then
         context=backend
         build=(docker buildx build --platform "linux/$arch" -f backend/Dockerfile.capacity)
-      elif [[ "$role" == livekit || "$role" == prometheus ]]; then
+      elif [[ "$role" == livekit || "$role" == prometheus || "$role" == cnpg ]]; then
         context=deploy/vendor-fixes
         build=(docker buildx build --platform "linux/$arch" -f "$context/$role.Dockerfile")
       elif [[ "$role" == clamav ]]; then
@@ -67,6 +70,10 @@ PYVERIFY
         docker run --rm --network none --read-only "$pin" python -m app.core.capacity --help
       elif [[ "$role" == clamav ]]; then
         bash deploy/tests/scanner.sh "$pin"
+      elif [[ "$role" == cnpg ]]; then
+        # Architecture discovery resolves operator/manager_* relative to the working directory.
+        test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$pin")" = /
+        docker run --rm --network none --read-only --cap-drop ALL "$pin" version | grep -F '1.31.0'
       elif [[ "$role" == livekit || "$role" == prometheus ]]; then
         # Exercise the shell-free Kubernetes image availability probes.
         binary=/livekit-server
@@ -134,7 +141,12 @@ from server_mirrors import verify_application
 verify_application(*sys.argv[1:])
 PYVERIFY
       echo "$role=$digest" >> "$GITHUB_OUTPUT"
-      printf '%s %s\n' "$role" "$pin" >> image-pins
+      # The operator belongs to the signed platform manifests, not the app catalog.
+      if [[ "$role" == cnpg ]]; then
+        echo "$digest" > cnpg-digest
+      else
+        printf '%s %s\n' "$role" "$pin" >> image-pins
+      fi
     done
     python3 .github/scripts/server_mirrors.py >> image-pins
     jq -Rn '[inputs | split(" ")] | if length != (unique_by(.[0]) | length)

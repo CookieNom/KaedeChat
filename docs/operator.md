@@ -1587,10 +1587,13 @@ a release that includes a signed, pre-rendered
 `envoy-gateway`, `cloudnative-pg` and then `plugin-barman-cloud`. Do not take
 over existing controllers. Check the admission webhooks and controller
 versions before continuing. Server releases include the Gateway API 1.4.1
-standard CRDs. CloudNativePG 1.31.0 is packaged for `cnpg-system` when the
-release repository has an approved `SERVER_CNPG_IMAGE_DIGEST` for its
-multi-architecture operator image. Install prerequisites missing from the
-signed release separately. The following command reviews one component.
+standard CRDs. To package CloudNativePG 1.31.0 for `cnpg-system`, release
+maintainers can set `SERVER_CNPG_BUILD_PATCHED=true` to build, scan and sign
+the temporary Kaede operator. Leave `SERVER_CNPG_IMAGE_DIGEST` unset in this
+mode. The manual image rehearsal builds and scans this variant without
+publishing it. For an approved upstream operator, disable the patched build
+and set `SERVER_CNPG_IMAGE_DIGEST` to its multi-architecture index digest.
+With neither option selected, install the controller separately. The following command reviews one component.
 
 ```sh
 kaedectl infra platform-plan --cluster component-target.json \

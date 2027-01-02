@@ -24,6 +24,7 @@ jobs:
       prometheus: ${{ steps.reporter.outputs.prometheus }}
       history: ${{ steps.reporter.outputs.history }}
       cnpg: ${{ steps.reporter.outputs.cnpg }}
+      patched: ${{ steps.reporter.outputs.patched }}
     runs-on: ubuntu-24.04
     if: github.repository == 'CookieNom/KaedeChat' && github.ref_protected
     steps:
@@ -43,7 +44,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SERVER_CNPG_IMAGE_DIGEST: ${{ vars.SERVER_CNPG_IMAGE_DIGEST }}
+          SERVER_CNPG_BUILD_PATCHED: ${{ vars.SERVER_CNPG_BUILD_PATCHED == 'true' }}
         run: |
+          if [[ "$SERVER_CNPG_BUILD_PATCHED" == true && -n "$SERVER_CNPG_IMAGE_DIGEST" ]]; then
+            echo "Select either a vendor operator digest or a patched build" >&2
+            exit 1
+          fi
+          echo "patched=$SERVER_CNPG_BUILD_PATCHED" >> "$GITHUB_OUTPUT"
           [[ -z "$SERVER_CNPG_IMAGE_DIGEST" || "$SERVER_CNPG_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "cnpg=$SERVER_CNPG_IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
           bash .github/scripts/server-baselines.sh record
@@ -122,6 +129,7 @@ jobs:
   images:
     needs: [guard, checks]
     env:
+      SERVER_CNPG_BUILD_PATCHED: ${{ needs.guard.outputs.patched }}
       CAPACITY_IMAGE: ${{ needs.guard.outputs.capacity }}
       LIVEKIT_IMAGE: ${{ needs.guard.outputs.livekit }}
       PROMETHEUS_IMAGE: ${{ needs.guard.outputs.prometheus }}
@@ -147,6 +155,7 @@ jobs:
           capacity: ${{ steps.images.outputs.capacity }}
           livekit: ${{ steps.images.outputs.livekit }}
           prometheus: ${{ steps.images.outputs.prometheus }}
+          cnpg: ${{ steps.images.outputs.cnpg }}
           clamav: ${{ steps.images.outputs.clamav }}
       - uses: ./.github/actions/upload-artifact
         with:
@@ -155,6 +164,7 @@ jobs:
   publish:
     needs: [guard, images, native]
     env:
+      SERVER_CNPG_BUILD_PATCHED: ${{ needs.guard.outputs.patched }}
       CAPACITY_IMAGE: ${{ needs.guard.outputs.capacity }}
       LIVEKIT_IMAGE: ${{ needs.guard.outputs.livekit }}
       PROMETHEUS_IMAGE: ${{ needs.guard.outputs.prometheus }}
@@ -198,11 +208,17 @@ jobs:
             sudo bash .github/scripts/update-runner-apt.sh
             sudo apt-get install -y skopeo
           fi
+          bash .github/scripts/server-images.sh index
+          if [[ "$SERVER_CNPG_BUILD_PATCHED" == true ]]; then
+            SERVER_CNPG_IMAGE_DIGEST=$(cat cnpg-digest)
+            [[ "$SERVER_CNPG_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+            bash .github/scripts/server-platform.sh assets
+          fi
           PYTHONPATH=.github/scripts python3 - <<'PY'
           import os, pathlib, server_mirrors
-          server_mirrors.verify_controller(pathlib.Path("assets"), os.environ["SERVER_CNPG_IMAGE_DIGEST"])
+          server_mirrors.verify_controller(pathlib.Path("assets"), os.environ["SERVER_CNPG_IMAGE_DIGEST"],
+                                           patched=os.environ["SERVER_CNPG_BUILD_PATCHED"] == "true")
           PY
-          bash .github/scripts/server-images.sh index
           args=()
           while read -r tag; do
             [[ "$tag" =~ ^server-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -220,8 +236,14 @@ jobs:
           python3 .github/scripts/server-release.py --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA" --assets assets --images images.json "${args[@]}"
           (cd assets && sha256sum -c SHA256SUMS)
           # Sign application indexes only after checking cumulative withdrawals.
-          for role in frontend backend capacity clamav livekit prometheus; do
-            pin=$(jq -er --arg role "$role" '.images[$role]' assets/release.json)
+          roles=(frontend backend capacity clamav livekit prometheus)
+          if [[ "$SERVER_CNPG_BUILD_PATCHED" == true ]]; then roles+=(cnpg); fi
+          for role in "${roles[@]}"; do
+            if [[ "$role" == cnpg ]]; then
+              pin="ghcr.io/cookienom/kaedechat/cnpg@$SERVER_CNPG_IMAGE_DIGEST"
+            else
+              pin=$(jq -er --arg role "$role" '.images[$role]' assets/release.json)
+            fi
             cosign sign --yes "$pin"
             cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
           done

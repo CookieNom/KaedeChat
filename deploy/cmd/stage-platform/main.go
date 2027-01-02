@@ -21,6 +21,7 @@ import (
 const gatewayVersion = "1.4.1"
 const cnpgVersion = "1.31.0"
 const cnpgChecksum = "8c21ba315125dc9b32f7c7e91dd25afd417b13865d5d4b1fd924b3387a404520"
+const patchedImage = "ghcr.io/cookienom/kaedechat/cnpg:" + cnpgVersion
 const cnpgImage = "ghcr.io/cloudnative-pg/cloudnative-pg:" + cnpgVersion
 
 func main() {
@@ -55,14 +56,19 @@ func stage(dest, module string, cnpg []string) error {
 	if len(cnpg) == 0 {
 		return nil
 	}
+	image, digest := cnpgImage, cnpg[1]
+	if value, ok := strings.CutPrefix(digest, patchedImage+"@"); ok {
+		image, digest = patchedImage, value
+	}
 	data, err := os.ReadFile(cnpg[0])
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != cnpgChecksum || !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(cnpg[1]) {
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != cnpgChecksum || !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(digest) {
 		return errors.New("invalid CloudNativePG upstream checksum or image digest")
 	}
-	if !bytes.Contains(data, []byte(cnpgImage)) {
+	// Pin both the Deployment and OPERATOR_IMAGE_NAME used to bootstrap database pods.
+	if bytes.Count(data, []byte(cnpgImage)) != 2 {
 		return errors.New("unexpected CloudNativePG image")
 	}
-	data = bytes.ReplaceAll(data, []byte(cnpgImage), []byte(cnpgImage+"@"+cnpg[1]))
+	data = bytes.ReplaceAll(data, []byte(cnpgImage), []byte(image+"@"+digest))
 	for _, ha := range []bool{false, true} {
 		if err := packageComponent(dest, "cloudnative-pg", cnpgVersion, "cnpg-system", data, ha); err != nil {
 			return err

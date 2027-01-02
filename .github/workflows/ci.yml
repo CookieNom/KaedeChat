@@ -70,7 +70,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -91,8 +91,10 @@ jobs:
           capacity: ${{ steps.images.outputs.capacity }}
           livekit: ${{ steps.images.outputs.livekit }}
           prometheus: ${{ steps.images.outputs.prometheus }}
+          cnpg: ${{ steps.images.outputs.cnpg }}
           clamav: ${{ steps.images.outputs.clamav }}
         env:
+          SERVER_CNPG_BUILD_PATCHED: 'true'
           TRIVY_IMAGE_SRC: docker
 
   # Regular CI already exercises the standalone installer on Linux amd64
@@ -862,7 +864,7 @@ jobs:
     if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -873,7 +875,8 @@ jobs:
         working-directory: deploy
         env:
           KAEDE_TEST_BARMAN_RECOVERY: '1'
-        run: go test -count=1 -timeout=25m -run '^TestDisposableBarmanRecovery$' -v ./internal/platform
+          KAEDE_TEST_PATCHED_CNPG: ${{ inputs.rehearse_server_images || vars.SERVER_CNPG_BUILD_PATCHED == 'true' }}
+        run: go test -count=1 -timeout=40m -run '^TestDisposableBarmanRecovery$' -v ./internal/platform
 
   kubernetes:
     if: ${{ !inputs.reuse_main }}

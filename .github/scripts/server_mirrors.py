@@ -169,8 +169,8 @@ def verify_application(repo, digest, amd64, arm64):
         raise ValueError("assembled index differs from scanned builds")
 
 
-def verify_controller(assets, digest):
-    repo = "ghcr.io/cloudnative-pg/cloudnative-pg"
+def verify_controller(assets, digest, *, patched=False):
+    repo = "ghcr.io/cookienom/kaedechat/cnpg" if patched else "ghcr.io/cloudnative-pg/cloudnative-pg"
     expected = f"{repo}:1.31.0@{digest}"
     for variant in ("", "-ha"):
         path = assets / f"platform-cloudnative-pg{variant}-1.31.0.yaml"
@@ -179,7 +179,8 @@ def verify_controller(assets, digest):
         if not DIGEST.fullmatch(digest) or not path.is_file():
             raise ValueError("missing CloudNativePG approval or manifest")
         images = re.findall(r"^[ \t]*(?:- +)?image:[ \t]+(\S+)", path.read_text(), re.MULTILINE)
-        if images != [expected]:
+        managers = re.findall(r"^[ \t]*- name: OPERATOR_IMAGE_NAME\n[ \t]+value: (\S+)", path.read_text(), re.MULTILINE)
+        if images != [expected] or managers != [expected]:
             raise ValueError("CloudNativePG controller differs from scanned image")
     if digest:
         inspect_index(f"{repo}@{digest}", digest)

@@ -104,7 +104,7 @@ cp fixture.json "$report"
 """)
             scanner.chmod(0o700)
 
-            def run(results, vendors=True):
+            def run(results, vendors=True, patched=False):
                 report = {"Metadata": {"ImageConfig": {"os": "linux", "architecture": "amd64"},
                                        "OS": {"Family": "ubuntu", "Name": "26.04"}},
                           "Results": results}
@@ -112,6 +112,7 @@ cp fixture.json "$report"
                 return subprocess.run(
                     ["bash", str(script), "pins.json", "amd64"], cwd=root,
                     env={**os.environ, "SERVER_CNPG_IMAGE_DIGEST": "",
+                         "SERVER_CNPG_BUILD_PATCHED": str(patched).lower(), "CNPG": "cnpg",
                          "VENDORS": str(vendors).lower(), "BACKEND": "api",
                          "FRONTEND": "web", "CAPACITY": "reporter", "CLAMAV": "scanner",
                          "LIVEKIT": "voice", "PROMETHEUS": "metrics"},
@@ -196,6 +197,12 @@ cp fixture.json "$report"
             runtime["Vulnerabilities"] = [finding]
             incomplete = run([inventory, runtime, *binaries[:-1]], vendors=False)
             self.assertIn("Missing inventory or incorrect platform for prometheus", incomplete.stderr)
+            managers = [dict(binaries[0], Target=f"operator/manager_{arch}") for arch in ("amd64", "arm64")]
+            for manager in managers:
+                partial = run([inventory, runtime, *binaries, manager], vendors=False, patched=True)
+                self.assertIn("Missing inventory or incorrect platform for cnpg", partial.stderr)
+            complete = run([inventory, runtime, *binaries, *managers], vendors=False, patched=True)
+            self.assertEqual(complete.returncode, 0, complete.stderr)
             unscored = run([inventory, runtime, *binaries], vendors=False)
             self.assertEqual(unscored.returncode, 0, unscored.stderr)
             self.assertIn("unscored", unscored.stdout)
@@ -303,7 +310,8 @@ cp fixture.json "$report"
     def test_controller_variants_require_the_scanned_index(self, inspect):
         digest = "sha256:" + "a" * 64
         repo = "ghcr.io/cloudnative-pg/cloudnative-pg"
-        image = f"  image: {repo}:1.31.0@{digest}\n"
+        pin = f"{repo}:1.31.0@{digest}"
+        image = f"  image: {pin}\n  env:\n  - name: OPERATOR_IMAGE_NAME\n    value: {pin}\n"
         with tempfile.TemporaryDirectory() as temp:
             assets = Path(temp)
             server_mirrors.verify_controller(assets, "")
@@ -322,6 +330,16 @@ cp fixture.json "$report"
             inspect.assert_not_called()
             server_mirrors.verify_controller(assets, digest)
             inspect.assert_called_once_with(f"{repo}@{digest}", digest)
+            patched = "ghcr.io/cookienom/kaedechat/cnpg"
+            single.write_text(image.replace(repo, patched))
+            ha.write_text(image.replace(repo, patched, 1))
+            with self.assertRaises(ValueError):
+                server_mirrors.verify_controller(assets, digest, patched=True)
+            ha.write_text(single.read_text())
+            with self.assertRaises(ValueError):
+                server_mirrors.verify_controller(assets, digest)
+            server_mirrors.verify_controller(assets, digest, patched=True)
+            inspect.assert_called_with(f"{patched}@{digest}", digest)
 
     @patch("server_mirrors.subprocess.run")
     @patch("server_mirrors.subprocess.check_output")

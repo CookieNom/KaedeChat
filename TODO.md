@@ -9,6 +9,16 @@
 
 ## Temporary security fixes
 
+- [ ] **CloudNativePG 1.31.0**. Recheck [operator releases](https://github.com/cloudnative-pg/cloudnative-pg/releases)
+  for [CVE-2026-97044](https://www.cve.org/CVERecord?id=CVE-2026-97044),
+  [CVE-2026-97047](https://www.cve.org/CVERecord?id=CVE-2026-97047),
+  [CVE-2026-162186](https://www.cve.org/CVERecord?id=CVE-2026-162186) and
+  [CVE-2026-162188](https://www.cve.org/CVERecord?id=CVE-2026-162188).
+  Retire [the temporary build](deploy/vendor-fixes/cnpg.Dockerfile) once both
+  vendor manager binaries have x/net 0.64.0 or later and OTLP log exporters
+  0.24.0 or later. Recheck both architectures, bootstrap, failover and PITR
+  before replacing the patched operator with an approved upstream digest.
+
 - [ ] **LiveKit 1.14.1**. Retire [the patched build](deploy/vendor-fixes/livekit.Dockerfile)
   when the [official image](https://github.com/livekit/livekit/releases) fixes
   [CVE-2026-97050](https://pkg.go.dev/vuln/GO-2026-7038) in voice signaling.

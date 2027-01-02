@@ -8,13 +8,14 @@ name="kaede-barman-$(openssl rand -hex 6)"
 export KUBECONFIG="$w/config"
 created=false
 backend="localhost/$name/backend:drill"
-built=false
+images=()
+manifest=.kaede-tools/cnpg-1.31.0.yaml
 cleanup() {
     local result=$?
     if $created; then
         k3d cluster delete "$name" || result=1
     fi
-    if $built; then docker image rm "$backend" >/dev/null || result=1; fi
+    if ((${#images[@]})); then docker image rm "${images[@]}" >/dev/null || result=1; fi
     rm -rf -- "$w"
     exit "$result"
 }
@@ -29,7 +30,15 @@ aee614683892dd4b44ff9f7afaca55254f1c28de17abbaa0552bf2e1228f7155  $w/barman.yaml
 EOF
 
 docker build -q --target runtime -t "$backend" backend
-built=true
+images+=("$backend")
+if [[ "${KAEDE_TEST_PATCHED_CNPG:-}" == true ]]; then
+    controller="localhost/$name/cnpg:1.31.0"
+    docker build -q -t "$controller" -f deploy/vendor-fixes/cnpg.Dockerfile deploy/vendor-fixes
+    images+=("$controller")
+    sed "s|ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0|$controller|g; s/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g" "$manifest" > "$w/controller.yaml"
+    manifest="$w/controller.yaml"
+    test "$(grep -Fc "$controller" "$manifest")" = 2
+fi
 k3d cluster create "$name" ${KAEDE_TEST_SUBNET:+--subnet "$KAEDE_TEST_SUBNET"} \
     --image "$(python3 -c 'from dev import K3S_IMAGE; print(K3S_IMAGE)')" --no-lb \
     --api-port "$(python3 -c 'from dev import api_address; print(api_address())')" \
@@ -40,12 +49,15 @@ created=true
 k3d kubeconfig get "$name" > "$KUBECONFIG"
 test "$(kubectl config current-context)" = "k3d-$name"
 k() { kubectl --context "k3d-$name" "$@"; }
-docker save "$backend" | docker exec -i "k3d-$name-server-0" ctr --namespace k8s.io images import -
+docker save "${images[@]}" | docker exec -i "k3d-$name-server-0" ctr --namespace k8s.io images import -
 k apply --server-side -f "$w/cert.yaml" >/dev/null
-k apply --server-side -f .kaede-tools/cnpg-1.31.0.yaml >/dev/null
+k apply --server-side -f "$manifest" >/dev/null
 for ns in chat restore archive; do k create namespace "$ns"; done
 k -n cert-manager rollout status deployment/cert-manager-webhook --timeout=180s
 k -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=180s
+if [[ "${KAEDE_TEST_PATCHED_CNPG:-}" == true ]]; then
+    k -n cnpg-system exec deployment/cnpg-controller-manager -- /manager version 2>&1 | grep -F '54fbfc4b2-kaede'
+fi
 k apply --server-side -f "$w/barman.yaml" >/dev/null
 k -n cnpg-system rollout status deployment/barman-cloud --timeout=180s
 

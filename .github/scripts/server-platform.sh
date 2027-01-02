@@ -13,7 +13,11 @@ if [[ -n "$SERVER_CNPG_IMAGE_DIGEST" ]]; then
   curl --retry 3 --max-time 90 --fail --silent --show-error --location --proto '=https' \
     https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml \
     --output "$RUNNER_TEMP/cnpg.yaml"
-  args+=("$RUNNER_TEMP/cnpg.yaml" "$SERVER_CNPG_IMAGE_DIGEST")
+  pin=$SERVER_CNPG_IMAGE_DIGEST
+  if [[ "${SERVER_CNPG_BUILD_PATCHED:-}" == true ]]; then
+    pin="ghcr.io/cookienom/kaedechat/cnpg:1.31.0@$pin"
+  fi
+  args+=("$RUNNER_TEMP/cnpg.yaml" "$pin")
 fi
 cd deploy
 go run -mod=readonly ./cmd/stage-platform "$assets" "$module" "${args[@]}"

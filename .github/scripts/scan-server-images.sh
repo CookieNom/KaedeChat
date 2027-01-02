@@ -22,6 +22,9 @@ else
       -n "$LIVEKIT" && -n "$PROMETHEUS" ]]
   printf '%s\t%s\n' backend "$BACKEND" frontend "$FRONTEND" capacity "$CAPACITY" clamav "$CLAMAV" \
     livekit "$LIVEKIT" prometheus "$PROMETHEUS" > images.tsv
+  if [[ -n "${CNPG:-}" || "${SERVER_CNPG_BUILD_PATCHED:-}" == true ]]; then
+    printf 'cnpg\t%s\n' "${CNPG:?missing patched controller}" >> images.tsv
+  fi
 fi
 # Garage ships one static binary without embedded Cargo metadata. These are
 # the sole layer DiffIDs whose /garage matched the vendor's v2.6.0 musl
@@ -100,7 +103,7 @@ while IFS=$'\t' read -r role image; do
       frontend) runtime=nginx; runtime_class=os-pkgs ;;
       capacity) runtime=redis ;;
       clamav) runtime=clamav-daemon; runtime_class=os-pkgs; recipe=deploy/clamav/Dockerfile ;;
-      livekit|prometheus) runtime=$role; runtime_class=gobinary ;;
+      livekit|prometheus|cnpg) runtime=$role; runtime_class=gobinary ;;
     esac
     if [[ -n "$recipe" ]]; then
       recipe=$(sha256sum < "$(dirname "$0")/../../$recipe" | cut -d' ' -f1)
@@ -112,7 +115,8 @@ while IFS=$'\t' read -r role image; do
       and (.Results | type) == "array"
       and any(.Results[]; (.Packages | type) == "array" and (.Packages | length) > 0)
       and (if $runtime_class == "gobinary" then
-        (if $runtime == "livekit" then ["livekit-server"] else ["bin/prometheus","bin/promtool"] end) as $tools |
+        (if $runtime == "livekit" then ["livekit-server"]
+         elif $runtime == "cnpg" then ["operator/manager_amd64","operator/manager_arm64"] else ["bin/prometheus","bin/promtool"] end) as $tools |
         ($tools - [.Results[] | select(.Type == "gobinary" and
           any(.Packages[]?; .Name == "stdlib" and (.Version | startswith("v1.")))) | .Target]) == []
       else $runtime == "" or (

@@ -10,6 +10,9 @@ inputs:
   capacity:
     description: Storage capacity sidecar image
     required: false
+  cnpg:
+    description: Patched CloudNativePG operator image
+    required: false
   clamav:
     description: Antivirus scanner image
     required: false
@@ -32,6 +35,7 @@ runs:
         CAPACITY: ${{ inputs.capacity }}
         LIVEKIT: ${{ inputs.livekit }}
         PROMETHEUS: ${{ inputs.prometheus }}
+        CNPG: ${{ inputs.cnpg }}
         CLAMAV: ${{ inputs.clamav }}
         BACKEND: ${{ inputs.backend }}
         FRONTEND: ${{ inputs.frontend }}
