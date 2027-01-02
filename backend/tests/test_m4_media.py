@@ -168,6 +168,61 @@ def test_media_capability_origin_is_exact_and_exposed_on_redirects() -> None:
     assert response.headers["X-Kaede-Media-Origin"] == origin
 
 
+async def test_storage_retries_before_exposing_a_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    unavailable = httpx.Response(503, stream=httpx.ByteStream(b"unavailable"))
+    partial = httpx.Response(
+        206,
+        headers={"Content-Range": "bytes 2-4/8", "Content-Length": "3"},
+        stream=httpx.ByteStream(b"cde"),
+    )
+    send = AsyncMock(side_effect=[httpx.ReadTimeout("timeout"), unavailable, partial])
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    stream = await S3Storage(settings()).open_get("bucket", "key", max_bytes=3, byte_range=(2, 4))
+    assert unavailable.is_closed
+    assert [chunk async for chunk in stream.chunks()] == [b"cde"]
+    assert partial.is_closed
+    assert [call.args[0].headers["Range"] for call in send.await_args_list] == ["bytes=2-4"] * 3
+
+
+async def test_storage_bounds_retries_and_respects_denials(monkeypatch: pytest.MonkeyPatch) -> None:
+    send = AsyncMock(
+        side_effect=[httpx.Response(502) for _ in range(3)]
+        + [httpx.Response(403), httpx.Response(503, headers={"Retry-After": "60"})]
+    )
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    storage = S3Storage(settings())
+    with pytest.raises(StorageError, match="502") as error:
+        await storage.head("bucket", "key")
+    assert error.value.retryable
+    with pytest.raises(StorageError, match="403") as error:
+        await storage.get("bucket", "key", max_bytes=3)
+    assert not error.value.retryable
+    with pytest.raises(StorageError, match="503"):
+        await storage.head("bucket", "key")
+    assert send.await_count == 5
+
+
+async def test_storage_does_not_replay_a_broken_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    class BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"a"
+            raise httpx.ReadError("connection dropped")
+
+    response = httpx.Response(200, stream=BrokenStream())
+    send = AsyncMock(return_value=response)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    stream = await S3Storage(settings()).open_get("bucket", "key", max_bytes=3)
+    chunks = stream.chunks()
+    assert await anext(chunks) == b"a"
+    with pytest.raises(httpx.ReadError):
+        await anext(chunks)
+    assert response.is_closed
+    send.assert_awaited_once()
+
+
 async def test_external_bucket_verification_never_creates_when_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

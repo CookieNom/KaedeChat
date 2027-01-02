@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import secrets
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
@@ -337,19 +339,63 @@ class S3Storage:
     def _headers(self, method: str, target: _Target, body: bytes) -> dict[str, str]:
         return self._headers_for_hash(method, target, hashlib.sha256(body).hexdigest())
 
+    async def _read_response(
+        self,
+        client: httpx.AsyncClient,
+        method: Literal["HEAD", "GET"],
+        target: _Target,
+        byte_range: tuple[int, int] | None = None,
+    ) -> httpx.Response:
+        # Leave time for another endpoint if a failed Garage peer stalls.
+        # Only retry before returning headers. A caller may already have
+        # forwarded part of a stream when a later read fails.
+        budget = 10 if method == "HEAD" else 30
+        try:
+            async with asyncio.timeout(budget):
+                attempt = 0
+                while True:
+                    headers = self._headers(method, target, b"")
+                    headers["Accept-Encoding"] = "identity"
+                    # Reconnect so a service IP can route the next try to another replica.
+                    headers["Connection"] = "close"
+                    if byte_range is not None:
+                        headers["Range"] = f"bytes={byte_range[0]}-{byte_range[1]}"
+                    request = client.build_request(method, target.url, headers=headers)
+                    try:
+                        async with asyncio.timeout(budget / 5 if attempt < 2 else None):
+                            response = await client.send(request, stream=method == "GET")
+                    except (
+                        TimeoutError,
+                        httpx.TimeoutException,
+                        httpx.NetworkError,
+                        httpx.RemoteProtocolError,
+                    ):
+                        if attempt == 2:
+                            raise
+                    else:
+                        if (
+                            response.status_code not in {408, 429, 500, 502, 503, 504}
+                            or "Retry-After" in response.headers
+                            or attempt == 2
+                        ):
+                            return response
+                        await response.aclose()
+                    await asyncio.sleep(0.2 * 3**attempt + secrets.randbelow(100) / 1000)
+                    attempt += 1
+        except (TimeoutError, httpx.HTTPError) as exc:
+            raise StorageError(f"object {method} request failed", retryable=True) from exc
+
     async def head(self, bucket: str, key: str) -> ObjectMetadata:
         target = _target(self.endpoint, bucket, key, self.addressing_style)
-        try:
-            async with httpx.AsyncClient(
-                timeout=10, follow_redirects=False, trust_env=False
-            ) as client:
-                response = await client.head(target.url, headers=self._headers("HEAD", target, b""))
-        except httpx.HTTPError as exc:
-            raise StorageError("object HEAD request failed") from exc
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
+            response = await self._read_response(client, "HEAD", target)
         if response.status_code == 404:
             raise StorageError("object does not exist")
         if response.status_code != 200:
-            raise StorageError(f"object HEAD failed with status {response.status_code}")
+            raise StorageError(
+                f"object HEAD failed with status {response.status_code}",
+                retryable=_retryable_status(response.status_code),
+            )
         try:
             size = int(response.headers["Content-Length"])
         except (KeyError, ValueError) as exc:
@@ -412,36 +458,11 @@ class S3Storage:
             )
 
     async def get(self, bucket: str, key: str, *, max_bytes: int) -> bytes:
-        target = _target(self.endpoint, bucket, key, self.addressing_style)
+        stream = await self.open_get(bucket, key, max_bytes=max_bytes)
         try:
-            async with (
-                httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client,
-                client.stream(
-                    "GET", target.url, headers=self._headers("GET", target, b"")
-                ) as response,
-            ):
-                if response.status_code != 200:
-                    raise StorageError(f"object GET failed with status {response.status_code}")
-                declared = response.headers.get("Content-Length")
-                if declared is not None:
-                    try:
-                        declared_size = int(declared)
-                    except ValueError as exc:
-                        raise StorageError("object store returned invalid metadata") from exc
-                    if declared_size < 0:
-                        raise StorageError("object store returned invalid metadata")
-                    if declared_size > max_bytes:
-                        raise StorageError("object exceeds the configured size limit")
-                chunks: list[bytes] = []
-                received = 0
-                async for chunk in response.aiter_raw():
-                    received += len(chunk)
-                    if received > max_bytes:
-                        raise StorageError("object exceeds the configured size limit")
-                    chunks.append(chunk)
+            return b"".join([chunk async for chunk in stream.chunks()])
         except httpx.HTTPError as exc:
             raise StorageError("object GET request failed") from exc
-        return b"".join(chunks)
 
     async def open_get(
         self,
@@ -463,22 +484,12 @@ class S3Storage:
         )
         response: httpx.Response | None = None
         try:
-            request = client.build_request(
-                "GET",
-                target.url,
-                headers={
-                    **self._headers("GET", target, b""),
-                    "Accept-Encoding": "identity",
-                    **(
-                        {"Range": f"bytes={byte_range[0]}-{byte_range[1]}"}
-                        if byte_range is not None
-                        else {}
-                    ),
-                },
-            )
-            response = await client.send(request, stream=True)
+            response = await self._read_response(client, "GET", target, byte_range)
             if response.status_code != (200 if byte_range is None else 206):
-                raise StorageError(f"object GET failed with status {response.status_code}")
+                raise StorageError(
+                    f"object GET failed with status {response.status_code}",
+                    retryable=_retryable_status(response.status_code),
+                )
             if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                 raise StorageError("object store returned an encoded object")
             declared = response.headers.get("Content-Length")
