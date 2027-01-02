@@ -177,6 +177,9 @@ sql -c 'CREATE TABLE pitr_markers(id int PRIMARY KEY)' -c 'SELECT pg_switch_wal(
 k -n chat wait --for=jsonpath='{.status.phase}'=completed backups.postgresql.cnpg.io \
     -l cnpg.io/scheduled-backup=kaede-pg-nightly --timeout=300s
 k -n chat wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/kaede-pg --timeout=120s
+uid=$(k get namespace kube-system -o jsonpath='{.metadata.uid}')
+( cd deploy && KAEDE_TEST_ARCHIVE_CLUSTER="$name" KAEDE_TEST_ARCHIVE_UID="$uid" \
+    go test -count=1 -timeout=2m -run '^TestDisposableArchiveStatus$' ./internal/kubernetes )
 
 # Both commits must be newer than the base backup, in archived WAL.
 app_probe chat kaede-pg kaede-pg-owner

@@ -1675,8 +1675,9 @@ relying on the new recovery window.
 
 A failed backup, an archive error or a base backup older than 26 hours
 needs attention. Check Barman access, object store capacity and available
-WAL space. After a failed first backup, verify the next scheduled backup
-completes before retrying the original deployment. These checks do not
+WAL space. A running retry leaves the failure visible until a newer scheduled
+backup completes and passes verification. If the first backup failed, wait
+for that confirmation before retrying the deployment. These checks do not
 verify remote retention or replace a point-in-time recovery drill.
 
 On a single K3s node, `local-path` volumes normally share host storage.

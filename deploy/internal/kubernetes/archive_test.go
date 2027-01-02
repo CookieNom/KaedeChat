@@ -3,10 +3,30 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDisposableArchiveStatus(t *testing.T) {
+	name := os.Getenv("KAEDE_TEST_ARCHIVE_CLUSTER")
+	if !strings.HasPrefix(name, "kaede-barman-") {
+		t.Skip("requires the disposable Barman recovery drill")
+	}
+	ctx := context.Background()
+	c, err := Connect(ctx, Target{Kubeconfig: os.Getenv("KUBECONFIG"), Context: "k3d-" + name, Namespace: "chat", ClusterUID: os.Getenv("KAEDE_TEST_ARCHIVE_UID")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := Object{"spec": Object{"plugins": []Object{{
+		"name": barmanPlugin, "isWALArchiver": true, "parameters": Object{"barmanObjectName": "offsite"},
+	}}}}
+	report, err := c.DatabaseArchive(ctx, desired)
+	if err != nil || !report.Healthy() {
+		t.Fatalf("scheduled backup was not recognized: %+v, %v", report, err)
+	}
+}
 
 func TestScheduledBackupEvidence(t *testing.T) {
 	now := time.Date(2026, 12, 28, 4, 0, 0, 0, time.UTC)
@@ -19,7 +39,17 @@ func TestScheduledBackupEvidence(t *testing.T) {
 		return b
 	}
 	backup := decode(valid)
-	failed := decode(strings.Replace(strings.Replace(valid, "completed", "failed", 1), "02:00:00", "03:00:00", 1))
+	at := func(offset time.Duration, phase string) baseBackup {
+		b := backup
+		b.Metadata.CreationTimestamp = backup.Metadata.CreationTimestamp.Add(offset)
+		b.Status.Phase = phase
+		b.Status.StoppedAt = nil
+		return b
+	}
+	failed := at(time.Hour, "failed")
+	retry := at(90*time.Minute, "running")
+	recovered := at(90*time.Minute, "completed")
+	recovered.Status.StoppedAt = &now
 	for _, tc := range []struct {
 		name  string
 		items []baseBackup
@@ -33,6 +63,15 @@ func TestScheduledBackupEvidence(t *testing.T) {
 		{"unidentified database", []baseBackup{decode(strings.Replace(valid, "db-uid", "", 1))}, "healthy", 0, false},
 		{"another cluster", []baseBackup{decode(strings.Replace(valid, `"kaede-pg"`, `"other"`, 1))}, "healthy", 0, false},
 		{"newer failure", []baseBackup{failed, backup}, "healthy", 0, false},
+		{"routine backup", []baseBackup{retry, backup}, "healthy", 0, true},
+		{"WAL failing", []baseBackup{backup, at(time.Hour, "walArchivingFailing")}, "healthy", 0, false},
+		{"invalid definition", []baseBackup{at(time.Hour, "invalid backup definition"), backup}, "healthy", 0, false},
+		{"unknown phase", []baseBackup{backup, at(time.Hour, "unknown")}, "healthy", 0, false},
+		{"retry after failure", []baseBackup{backup, failed, retry}, "healthy", 0, false},
+		{"unordered retry", []baseBackup{retry, failed, backup}, "healthy", 0, false},
+		{"retry completed", []baseBackup{recovered, failed, backup}, "healthy", 0, true},
+		{"same second failure", []baseBackup{backup, at(0, "failed")}, "healthy", 0, false},
+		{"same second failure first", []baseBackup{at(0, "failed"), backup}, "healthy", 0, false},
 		{"newer backup with wrong plugin", []baseBackup{backup, decode(strings.Replace(strings.Replace(valid, "02:00:00", "02:05:00", 1), barmanPlugin, "other", 1))}, "healthy", 0, false},
 		{"completion before creation", []baseBackup{backup, decode(strings.Replace(valid, "02:00:00", "03:00:00", 1))}, "healthy", 0, false},
 		{"broken archiving", []baseBackup{backup}, "failed", 0, false},

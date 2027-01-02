@@ -24,6 +24,7 @@ import (
 type monitorAlert struct {
 	Labels      map[string]string `json:"labels"`
 	Annotations map[string]string `json:"annotations"`
+	StartsAt    time.Time         `json:"startsAt"`
 	EndsAt      time.Time         `json:"endsAt"`
 }
 
@@ -123,9 +124,15 @@ func publishAlerts(ctx context.Context, endpoint, instance, check string, issues
 		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) {
 		return errors.New("use an HTTPS Alertmanager origin without credentials or a loopback HTTP origin")
 	}
-	until := time.Now().UTC().Add(15 * time.Minute)
+	// With only endsAt, Alertmanager uses the expiry as the start time too.
+	now := time.Now().UTC()
 	alert := func(name, severity, summary string) monitorAlert {
-		return monitorAlert{Labels: map[string]string{"alertname": name, "instance": instance, "severity": severity}, Annotations: map[string]string{"summary": summary}, EndsAt: until}
+		return monitorAlert{
+			Labels:      map[string]string{"alertname": name, "instance": instance, "severity": severity},
+			Annotations: map[string]string{"summary": summary},
+			StartsAt:    now,
+			EndsAt:      now.Add(15 * time.Minute),
+		}
 	}
 	alerts := []monitorAlert{alert("Kaede"+check+"Watchdog", "none", "Kaede "+strings.ToLower(check)+" check is running.")}
 	if len(issues) > 0 {

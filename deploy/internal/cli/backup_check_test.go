@@ -87,6 +87,7 @@ func TestBackupCheckDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			var output bytes.Buffer
+			start := time.Now()
 			code := Run([]string{"--config", path, "backup", "check", "--require-copy", "--instance", "drill", "--alertmanager", receiver.URL}, &output, &output)
 			var alerts []monitorAlert
 			select {
@@ -95,6 +96,11 @@ func TestBackupCheckDelivery(t *testing.T) {
 				t.Fatal("missing alert delivery", output.String())
 			}
 			raw, _ := json.Marshal(alerts)
+			for _, alert := range alerts {
+				if alert.StartsAt.Before(start) || alert.StartsAt.After(time.Now()) || alert.EndsAt.Sub(alert.StartsAt) != 15*time.Minute {
+					t.Fatalf("invalid alert lifetime: %+v", alert)
+				}
+			}
 			if (code == 0) != tc.healthy || strings.Contains(output.String()+string(raw), "sensitive-value") || len(alerts) == 0 || alerts[0].Labels["alertname"] != "KaedeBackupWatchdog" {
 				t.Fatal(code, output.String(), alerts)
 			}

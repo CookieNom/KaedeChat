@@ -52,7 +52,7 @@ type baseBackup struct {
 func (s *ArchiveStatus) backups(items []baseBackup, uid, clusterUID string, created, now time.Time) {
 	s.Base = "pending"
 	s.Completed = nil
-	var newest time.Time
+	var success, pending, problem time.Time
 	for _, b := range items {
 		if b.Metadata.DeletionTimestamp != nil || b.Metadata.CreationTimestamp.Before(created) {
 			continue
@@ -66,33 +66,42 @@ func (s *ArchiveStatus) backups(items []baseBackup, uid, clusterUID string, crea
 		if !owned {
 			continue
 		}
-		// A newer job from this schedule must not disappear behind an older
-		// success if its cluster or backup plugin has changed.
-		if !b.Spec.valid() {
-			if b.Metadata.CreationTimestamp.After(newest) {
-				newest = b.Metadata.CreationTimestamp
-				s.Base = "unconfirmed"
-			}
-			continue
-		}
-		completed := b.Status.StoppedAt
-		confirmed := clusterUID != "" && b.Status.PluginMetadata.ClusterUID == clusterUID &&
-			completed != nil && !completed.Before(b.Metadata.CreationTimestamp) && !completed.After(now)
-		if b.Metadata.CreationTimestamp.After(newest) {
-			newest = b.Metadata.CreationTimestamp
-			s.Base = "pending"
+		start := b.Metadata.CreationTimestamp
+		state := "unconfirmed"
+		if b.Spec.valid() {
 			switch b.Status.Phase {
-			case "failed":
-				s.Base = "failed"
+			case "", "pending", "started", "running", "finalizing":
+				if start.After(pending) {
+					pending = start
+				}
+				continue
+			case "failed", "walArchivingFailing", "invalid backup definition":
+				state = "failed"
 			case "completed":
-				s.Base = "unconfirmed"
-				if confirmed {
-					s.Base = "completed"
+				end := b.Status.StoppedAt
+				if clusterUID != "" && b.Status.PluginMetadata.ClusterUID == clusterUID &&
+					end != nil && !end.Before(start) && !end.After(now) {
+					if start.After(success) {
+						success = start
+					}
+					if s.Completed == nil || end.After(*s.Completed) {
+						s.Completed = end
+					}
+					continue
 				}
 			}
 		}
-		if b.Status.Phase == "completed" && confirmed && (s.Completed == nil || completed.After(*s.Completed)) {
-			s.Completed = completed
+		if start.After(problem) || start.Equal(problem) && state == "failed" {
+			problem = start
+			s.Base = state
+		}
+	}
+	// Only a strictly newer verified backup clears a failure. Creation
+	// timestamps can tie, and Kubernetes does not guarantee list order.
+	if success.After(problem) {
+		s.Base = "completed"
+		if pending.After(success) {
+			s.Base = "pending"
 		}
 	}
 	if s.Completed != nil && now.Sub(*s.Completed) > 26*time.Hour && s.Base != "failed" {
