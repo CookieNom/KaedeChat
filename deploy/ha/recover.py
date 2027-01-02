@@ -227,20 +227,38 @@ def reconcile(nodes, state, token, path):
 
 
 def garage_start(node):
-    return ssh(
-        node,
-        "docker inspect -f '{{if .State.Running}}{{.State.StartedAt}}{{end}}' garage",
-    )
+    try:
+        return ssh(
+            node,
+            "docker inspect -f '{{if .State.Running}}{{.State.StartedAt}}{{end}}' garage",
+        )
+    except subprocess.SubprocessError:
+        return None
 
 
-def repair_storage(nodes, path):
+def repair_storage(nodes, path, token=None):
     # Never change layout, clear a repair queue or discard missing blocks.
     previous = json.loads(path.read_text()) if path.exists() else {}
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         starts = dict(zip(nodes, pool.map(garage_start, nodes)))
-    if not all(starts.values()):
+    missing = [n for n in nodes if not starts[n]]
+    if missing:
+        # Garage may keep RPC sockets open for over a minute after a power cut.
+        # Limit expiry to dedicated hosts from the previously observed layout.
+        if token and len(missing) == 1 and previous.get("nodes") == nodes:
+            lost = missing[0]
+            if powered_off(lost, nodes[lost], token):
+                for node in nodes:
+                    if node != lost:
+                        ssh(
+                            node,
+                            f"ss -Ktn state established src {nodes[node]} dst {nodes[lost]} "
+                            "'( sport = :3901 or dport = :3901 )'",
+                        )
+                print(f"expired Garage RPC connections to powered-off server {lost}")
         raise RuntimeError("waiting for Garage hosts")
-    if starts == previous:
+    current = dict(nodes=nodes, starts=starts)
+    if current == previous:
         return
     for node in nodes:
         status = ssh(node, "docker exec garage /garage status")
@@ -254,13 +272,18 @@ def repair_storage(nodes, path):
     for job in ("tables", "blocks"):
         for node in nodes:
             ssh(node, f"docker exec garage /garage repair --yes {job}")
-    save(path, starts)
+    save(path, current)
     print("requested Garage table and block reconciliation")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--token-file", required=True, type=Path)
+    parser.add_argument(
+        "--expire-rpc",
+        action="store_true",
+        help="expire Garage sockets to confirmed powered-off private hosts",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     nodes = json.loads(Path("nodes.json").read_text())
@@ -291,15 +314,22 @@ def main():
             subprocess.SubprocessError,
             http.client.HTTPException,
         )
-        try:
-            if not reconcile(nodes, state, args.token_file, path):
-                failures.append("broker replication degraded")
-        except errors as exc:
-            failures.append(f"broker: {exc}")
-        try:
-            repair_storage(nodes, Path("garage.json"))
-        except errors as exc:
-            failures.append(f"storage: {exc}")
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            storage = pool.submit(
+                repair_storage,
+                nodes,
+                Path("garage.json"),
+                args.token_file if args.expire_rpc else None,
+            )
+            try:
+                if not reconcile(nodes, state, args.token_file, path):
+                    failures.append("broker replication degraded")
+            except errors as exc:
+                failures.append(f"broker: {exc}")
+            try:
+                storage.result()
+            except errors as exc:
+                failures.append(f"storage: {exc}")
         if failures:
             raise SystemExit("\n".join(failures))
 

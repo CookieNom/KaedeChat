@@ -2,6 +2,9 @@
 # Supply a URL-safe broker password through the protected proxy environment.
 # These listeners terminate TLS. Keep upstream traffic on an isolated network.
 listen kaede-broker
+    # Keep idle connections alive across the 60-second worker lease quarantine.
+    timeout client 3m
+    timeout server 3m
     mode tcp
     bind :6380 ssl crt /etc/haproxy/kaede.pem
     option tcp-check

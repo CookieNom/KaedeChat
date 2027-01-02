@@ -1799,6 +1799,11 @@ Do not run a second controller, Sentinel or a competing promotion operator.
    `data-101`, `data-102` and `data-103`. Pin host keys and use absolute paths
    for `UserKnownHostsFile` and `IdentityFile` outside home directories.
    SSH needs access to the two containers and the cloud-init instance ID.
+   The supplied unit enables `--expire-rpc`. This needs `ss` with permission
+   to close sockets on the dedicated hosts. After Hetzner confirms a host
+   is off, it drops established Garage connections between its private IP
+   and the surviving peers on TCP 3901. Remove that flag if the hosts or
+   port are shared. Requests can then stall until TCP detects the failure.
    Docker access is root-equivalent. Restrict this credential to these hosts.
 
 Install from the checkout on the controller after verifying all three hosts.

@@ -105,11 +105,16 @@ async def test_worker_exits_stalled_read_even_if_peer_still_accepts_tcp(redis_sc
             with pytest.raises(RedisTimeoutError):
                 await anext(messages)
             await redis.xadd(stream, {"data": "after recovery"})
+            # Redis can assign the entry to the disconnected reader. Exercise
+            # immediate reclaim in this test instead of waiting the production lease.
+            broker.idle_timeout = 0
+            broker.block = 50
             replacement = broker.listen()
             try:
                 message = await anext(replacement)
                 assert message.data == b"after recovery"
                 await message.ack()
+                assert await redis.xlen(stream) == 0
             finally:
                 await replacement.aclose()
     finally:

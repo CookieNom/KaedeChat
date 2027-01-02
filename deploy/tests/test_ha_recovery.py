@@ -193,3 +193,34 @@ class RecoveryTest(unittest.TestCase):
                 )
             response.status = 401
             self.assertFalse(recover.powered_off("1", self.nodes["1"], token))
+
+    def test_rpc_expiry_needs_prior_membership_and_provider_confirmation(self):
+        path = self.path.with_name("garage.json")
+        token = self.path.with_name("token")
+        with (
+            patch.object(
+                recover,
+                "garage_start",
+                side_effect=lambda n: None if n == "1" else "boot",
+            ),
+            patch.object(recover, "powered_off", side_effect=[False, True]) as fence,
+            patch.object(recover, "ssh") as ssh,
+        ):
+            with self.assertRaises(RuntimeError):
+                recover.repair_storage(self.nodes, path, token)
+            fence.assert_not_called()
+            path.write_text(
+                json.dumps(
+                    {"nodes": self.nodes, "starts": {key: "boot" for key in self.nodes}}
+                )
+            )
+            with self.assertRaises(RuntimeError):
+                recover.repair_storage(self.nodes, path, token)
+            ssh.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                recover.repair_storage(self.nodes, path, token)
+            self.assertEqual(ssh.call_count, 2)
+            for node, command in (c.args for c in ssh.call_args_list):
+                self.assertIn(node, ("2", "3"))
+                self.assertIn(f"src {self.nodes[node]} dst 10.0.0.1 ", command)
+                self.assertIn("sport = :3901 or dport = :3901", command)
