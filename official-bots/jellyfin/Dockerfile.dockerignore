@@ -9,3 +9,8 @@
 !official-bots
 !official-bots/jellyfin
 !official-bots/jellyfin/*.py
+
+# Local kaedectl installations
+**/kaede.yaml
+**/kaede.schema.json
+**/.kaede/

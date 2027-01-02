@@ -162,6 +162,7 @@ jobs:
           go build -mod=readonly -trimpath -o "$RUNNER_TEMP/kaedectl" ./cmd/kaedectl
           python3 ../.github/scripts/smoke-installer.py "$RUNNER_TEMP/kaedectl"
           python3 ../.github/scripts/smoke-installer.py "$RUNNER_TEMP/kaedectl" --offline
+          bash tests/installation-contexts.sh
       - name: Check reachable Go vulnerabilities in the installer and infrastructure helper
         working-directory: deploy
         env:

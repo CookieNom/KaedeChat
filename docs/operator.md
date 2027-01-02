@@ -739,6 +739,9 @@ file. Save only after checking the domain, storage budgets and configured
 integrations. Saving creates `kaede.yaml`, `kaede.schema.json` and a private
 `.kaede/` directory. Keep these together and protect backups of the entire
 directory. Services change only through a separate deployment.
+If you use a custom filename with `--config`, keep it outside source and
+build directories. The checkout excludes the default filenames and `.kaede/`
+at any depth.
 
 To keep data and federation identity, use `kaedectl migrate from-setup`,
 `kaedectl migrate from-compose` or `kaedectl restore`. For a **new site**

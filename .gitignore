@@ -79,6 +79,6 @@ desktop/tauri/src-tauri/FFmpeg-LICENSE.txt
 /frontend/static/hevc/
 
 # Local kaedectl installations
-/kaede.yaml
-/kaede.schema.json
-/.kaede/
+kaede.yaml
+kaede.schema.json
+.kaede/
