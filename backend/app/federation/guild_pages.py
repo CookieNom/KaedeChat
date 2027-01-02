@@ -437,7 +437,13 @@ async def read_gap(
     ):
         return local
     ids = [int(str(item["id"])) for item in local]
-    if local_ready and mode is None and snapshot_head is not None:
+    # Selective delivery stores a checkpoint for each omitted message. A
+    # contiguous older page needs no lease renewal, unlike the latest page.
+    if (
+        local_ready
+        and snapshot_head is not None
+        and (mode is None or (mode == "selective" and direction in {"before", "around"}))
+    ):
         if direction in {"before", "latest"} and boundary == 0:
             if local and len(local) < limit:
                 local[-1]["history_page_complete"] = True

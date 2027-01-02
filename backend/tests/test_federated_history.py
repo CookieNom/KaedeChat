@@ -1569,6 +1569,27 @@ async def test_interactive_history_old_peer_preserves_local_rows(monkeypatch):
     result = await guild_pages.read_gap(*args, complete, None, None, None, 10)
     assert result[0]["history_page_complete"] is True
     assert "history_page_error_code" not in result[0]
+    # Selective reads only renew a subscription on the latest page. Older
+    # pages with an explicit empty snapshot and no checkpoints are complete.
+    channel.federation_delivery = "selective"
+    current = EntityRef("105@home.example")
+    assert await guild_pages.read_gap(*args, [], current, None, None, 10) == []
+    for before, around in ((current, None), (None, anchor)):
+        cached = [{"id": "96", "origin_domain": "home.example"}]
+        result = await guild_pages.read_gap(*args, cached, before, None, around, 10)
+        assert result[0]["history_page_complete"] is True
+        assert "history_page_error_code" not in result[0]
+        checkpoint = [{"id": "96", "history_checkpoint": True}]
+        with pytest.raises(HTTPException) as missing:
+            await guild_pages.read_gap(*args, checkpoint, before, None, around, 10)
+        assert missing.value.status_code == 503
+    channel.replica_snapshot_through_id = 90
+    tail = [{"id": "105"}, {"id": "96"}]
+    # The live end can be short even when the entire older half is present.
+    assert await guild_pages.read_gap(*args, tail, None, None, current, 3) == tail
+    assert "history_page_error_code" not in tail[-1]
+    partial = await guild_pages.read_gap(*args, tail, None, None, current, 4)
+    assert partial[-1]["history_page_error_code"] == guild_pages.UNAVAILABLE
     request.assert_not_awaited()
     assert not session.mock_calls
 
