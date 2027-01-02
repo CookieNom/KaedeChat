@@ -681,6 +681,11 @@ void main() {
 
   testWidgets('saved login problems are visible before the sign-in fields',
       (tester) async {
+    // Both expired and cleared sessions reset the native call state.
+    const calls = MethodChannel('chat.kaede.mobile/system_calls');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(calls, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(calls, null));
     final user = fixtureUser();
     final controller = await fixtureController(fixtureGuild(user), user, []);
     const vault = SessionVault();
