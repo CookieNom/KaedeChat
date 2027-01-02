@@ -45,6 +45,26 @@ func TestStorageIssues(t *testing.T) {
 	}
 }
 
+func TestStorageIssuesAfterRolledBackAdmission(t *testing.T) {
+	const usage = `{"capacity":{"enabled":false},"replicas":{"affected_guilds":[{"paused":true,"blocked_by":null,"last_rejection":{"scope":"introducer","resource":"third_party_instances","used":15,"limit":10}}]}}`
+	advice := strings.Join(storageIssues([]byte(usage), nil), " ")
+	for _, want := range []string{"Usage at last rejection 15, limit 10", "KAEDE_FEDERATION_THIRD_PARTY_INSTANCES_PER_INTRODUCER", "retries", "local members"} {
+		if !strings.Contains(advice, want) {
+			t.Fatal("missing recovery guidance", want, advice)
+		}
+	}
+	const multiple = `{"replicas":{"affected_guilds":[
+		{"paused":true,"blocked_by":{"scope":"origin","resource":"rows"},"last_rejection":{"scope":"physical","resource":"replica_writes"}},
+		{"paused":false,"blocked_by":{"scope":"origin","resource":"rows"}},
+		{"paused":true,"last_rejection":{"scope":"PRIVATE","resource":"bytes"}}
+	]}}`
+	advice = strings.Join(storageIssues([]byte(multiple), nil), " ")
+	if strings.Count(advice, "KAEDE_FEDERATION_REPLICA_MAX_ROWS_PER_ORIGIN") != 1 ||
+		!strings.Contains(advice, "PostgreSQL data and WAL") || strings.Contains(advice, "PRIVATE") {
+		t.Fatal("expected deduplicated, locally generated advice", advice)
+	}
+}
+
 func TestLogRoleSelection(t *testing.T) {
 	cfg := &config.Config{}
 	if got, err := serviceForRole(cfg, "federation"); err != nil || got != "worker" {

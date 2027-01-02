@@ -15,6 +15,8 @@ from app.db.models import (
     RemoteMediaCache,
     RemoteMediaOrphan,
 )
+from app.federation.identity_storage import FederationIdentityQuotaExceeded
+from app.federation.network import FederationInstanceQuotaExceeded
 from app.federation.replica_storage import (
     REPLICA_QUOTA_ERROR_CODE,
     ReplicaStorageUsage,
@@ -23,10 +25,40 @@ from app.federation.replica_storage import (
 )
 
 
-def last_rejection(detail: str | None) -> dict[str, str | int] | None:
+def last_rejection(code: str | None, detail: str | None) -> dict[str, str | int] | None:
     # The rejected transaction is gone from the ledger. Only decode the
-    # bounded fields written by FederationReplicaQuotaExceeded, never relay
+    # bounded fields written by known quota exceptions, never relay
     # arbitrary sync errors or present the previous limit as the current one.
+    if code == FederationIdentityQuotaExceeded.code:
+        identity = re.fullmatch(
+            r"federated identity (remote identities|third-party instance namespaces) "
+            r"quota exceeded \(([0-9]+) >= ([0-9]+)\)",
+            detail or "",
+        )
+        if not identity:
+            return None
+        kind, used, limit = identity.groups()
+        return {
+            "scope": "introducer",
+            "resource": "remote_users" if kind == "remote identities" else "third_party_instances",
+            "used": int(used),
+            "limit": int(limit),
+        }
+    if code == FederationInstanceQuotaExceeded.code:
+        instances = re.fullmatch(
+            r"remote instance cache has reached its configured limit \(([0-9]+) >= ([0-9]+)\)",
+            detail or "",
+        )
+        if not instances:
+            return None
+        return {
+            "scope": "instance",
+            "resource": "remote_instances",
+            "used": int(instances[1]),
+            "limit": int(instances[2]),
+        }
+    if code != REPLICA_QUOTA_ERROR_CODE:
+        return None
     if detail == "remote replica physical replica_writes high-water mark reached (1 > 0)":
         return {"scope": "physical", "resource": "replica_writes"}
     match = re.fullmatch(
@@ -78,8 +110,8 @@ async def storage_report(
                     "bytes": usage.guild_bytes,
                     "paused": status == "quota_paused",
                     "error_code": code if status == "quota_paused" else None,
-                    "last_rejection": last_rejection(detail)
-                    if status == "quota_paused" and code == REPLICA_QUOTA_ERROR_CODE
+                    "last_rejection": last_rejection(code, detail)
+                    if status == "quota_paused"
                     else None,
                     "blocked_by": None
                     if violation is None

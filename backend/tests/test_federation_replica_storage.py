@@ -718,6 +718,7 @@ async def test_paused_guild_retries_through_storage_admission(
     from sqlalchemy import text
 
     from app.federation import guilds
+    from app.federation.storage_report import storage_report
 
     await _seed_remote_guild(postgres_schema, migrate_to)
     async with AsyncSession(
@@ -730,10 +731,31 @@ async def test_paused_guild_retries_through_storage_admission(
             return_value=httpx.Response(200, json={"events": [], "latest_seq": "0"})
         )
         monkeypatch.setattr(guilds, "signed_request", request)
-        for code in (
-            REPLICA_QUOTA_ERROR_CODE,
-            guilds.FederationIdentityQuotaExceeded.code,
-            guilds.FederationInstanceQuotaExceeded.code,
+        for code, refusal, scope, resource in (
+            (
+                REPLICA_QUOTA_ERROR_CODE,
+                FederationReplicaQuotaExceeded("guild", "rows", 2, 1),
+                "guild",
+                "rows",
+            ),
+            (
+                guilds.FederationIdentityQuotaExceeded.code,
+                guilds.FederationIdentityQuotaExceeded("remote identities", 100, 100),
+                "introducer",
+                "remote_users",
+            ),
+            (
+                guilds.FederationIdentityQuotaExceeded.code,
+                guilds.FederationIdentityQuotaExceeded("third-party instance namespaces", 15, 10),
+                "introducer",
+                "third_party_instances",
+            ),
+            (
+                guilds.FederationInstanceQuotaExceeded.code,
+                guilds.FederationInstanceQuotaExceeded(20, 20),
+                "instance",
+                "remote_instances",
+            ),
         ):
             await mark_replica_capacity_paused(
                 session,
@@ -760,13 +782,6 @@ async def test_paused_guild_retries_through_storage_admission(
                 assert guild.sync_error_code == REPLICA_QUOTA_ERROR_CODE
                 assert guild.last_event_seq == 0
             assert (await session.execute(query)).all() == [("remote.example", 42)]
-            refusal = (
-                FederationReplicaQuotaExceeded("guild", "rows", 2, 1)
-                if code == REPLICA_QUOTA_ERROR_CODE
-                else guilds.FederationIdentityQuotaExceeded("users", 1, 1)
-                if code == guilds.FederationIdentityQuotaExceeded.code
-                else guilds.FederationInstanceQuotaExceeded(1, 1)
-            )
             ok = request.return_value
             snapshot = AsyncMock(return_value={})
             monkeypatch.setattr(guilds, "fetch_guild_snapshot", snapshot)
@@ -783,12 +798,21 @@ async def test_paused_guild_retries_through_storage_admission(
             await session.refresh(guild)
             assert guild.sync_status == "quota_paused" and not guild.unavailable
             assert guild.sync_error_code == code
+            report = await storage_report(session, settings)
+            [paused] = report["replicas"]["affected_guilds"]
+            assert paused["last_rejection"] == {
+                "scope": scope,
+                "resource": resource,
+                "used": refusal.used,
+                "limit": refusal.limit,
+            }
             request.return_value = ok
             assert await guilds.synchronize_guild(session, settings, guild) == []
             await session.flush()
             assert guild.sync_status == "ready"
             assert guild.sync_error_code is None and guild.sync_error is None
             assert not (await session.execute(query)).all()
+            assert not (await storage_report(session, settings))["replicas"]["affected_guilds"]
 
 
 async def _enable_paging(session, guild):

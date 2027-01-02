@@ -3160,9 +3160,19 @@ this field can be empty while the guild is paused. Check `last_rejection` for
 the scope, amount and limit at the failed attempt. A `physical` rejection
 means PostgreSQL capacity protection paused replica writes. Check the data
 and WAL readings before changing any budgets.
-With proposed limits it also counts eligible cached and staged messages across
-all batches. This can take time on large replicas. Counts can change during
-the scan and represent possible removals, not a prediction of the next batch.
+
+`kaedectl doctor` also identifies the relevant setting when a replica pauses
+because a peer introduced too many remote profiles or third-party servers,
+or the instance-wide remote server cache is full. Check identity retention
+and the matching limit. Raising the replica byte budget cannot resolve these
+pauses. The federation worker retries up to four paused guilds with local
+members each minute. Counts in `last_rejection` describe the failed attempt
+and can differ from current usage after rollback or cleanup.
+
+With proposed limits, `kaede replica-usage` counts eligible cached and staged
+messages across all batches. This can take time on large replicas. Counts can
+change during the scan. These numbers describe possible removals. The next
+batch may remove fewer messages.
 
 In `kaedectl configure capacity`, choose **Check affected guilds** for a
 read-only preview of the draft row and byte limits. It also warns if cached

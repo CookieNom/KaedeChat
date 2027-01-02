@@ -24,6 +24,30 @@ type diagnosticTarget interface {
 	Probe(context.Context, string) (json.RawMessage, error)
 }
 
+type replicaLimit struct {
+	Scope, Resource string
+	Used, Limit     uint64
+}
+
+// Never interpolate strings from the probe into terminal advice.
+func (l replicaLimit) advice() string {
+	switch l.Scope + "/" + l.Resource {
+	case "introducer/remote_users":
+		return "Check KAEDE_FEDERATION_REMOTE_USERS_PER_INTRODUCER and retention of remote profiles."
+	case "introducer/third_party_instances":
+		return "Check KAEDE_FEDERATION_THIRD_PARTY_INSTANCES_PER_INTRODUCER and retention of third-party server records."
+	case "instance/remote_instances":
+		return "Check KAEDE_FEDERATION_MAX_REMOTE_INSTANCES and retention of remote server records."
+	case "physical/replica_writes":
+		return "Check PostgreSQL data and WAL free space before changing replica limits."
+	}
+	scope := map[string]string{"guild": "PER_GUILD", "origin": "PER_ORIGIN", "instance": "TOTAL"}[l.Scope]
+	if scope == "" || (l.Resource != "rows" && l.Resource != "bytes") {
+		return ""
+	}
+	return "Review KAEDE_FEDERATION_REPLICA_MAX_" + strings.ToUpper(l.Resource) + "_" + scope + " and preview affected guilds before changing the budget."
+}
+
 // replica-usage also serves read-only previews, so a successful probe can
 // still describe blocked work. Keep all terminal messages local to the CLI.
 func storageIssues(usage, workers json.RawMessage) []string {
@@ -34,7 +58,11 @@ func storageIssues(usage, workers json.RawMessage) []string {
 	}
 	var report struct {
 		Replicas struct {
-			Affected []struct{ Paused bool } `json:"affected_guilds"`
+			Affected []struct {
+				Paused   bool
+				Current  *replicaLimit `json:"blocked_by"`
+				Rejected *replicaLimit `json:"last_rejection"`
+			} `json:"affected_guilds"`
 		}
 		Media struct {
 			Over bool `json:"over_limit"`
@@ -52,12 +80,36 @@ func storageIssues(usage, workers json.RawMessage) []string {
 	affected := report.Replicas.Affected
 	if len(affected) > 0 {
 		paused := 0
+		seen := map[string]bool{}
+		var advice []string
 		for _, guild := range affected {
 			if guild.Paused {
 				paused++
 			}
+			for i, limit := range []*replicaLimit{guild.Current, guild.Rejected} {
+				if limit == nil {
+					continue
+				}
+				hint := limit.advice()
+				if hint == "" || seen[hint] {
+					continue
+				}
+				seen[hint] = true
+				if len(affected) == 1 && limit.Limit > 0 {
+					label := "Current usage"
+					if i == 1 {
+						label = "Usage at last rejection"
+					}
+					hint = fmt.Sprintf("%s %d, limit %d. %s", label, limit.Used, limit.Limit, hint)
+				}
+				advice = append(advice, hint)
+			}
 		}
 		issues = append(issues, fmt.Sprintf("Remote guilds affected by storage limits (%d affected, %d paused). Review blocked_by and last_rejection in replica-usage before changing limits.", len(affected), paused))
+		issues = append(issues, advice...)
+		if paused > 0 {
+			issues = append(issues, "With the scheduler running, the federation worker retries up to four paused guilds with local members each minute. Check both services if syncing stays paused after capacity returns.")
+		}
 	}
 	if report.Media.Over {
 		issues = append(issues, "Remote media exceeds its byte budget. Check cache reservations and pending deletions before raising the limit.")
