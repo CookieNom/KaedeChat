@@ -50,6 +50,10 @@ for mode in audit enforce; do
   check_image api backend pass
   check_image frontend frontend pass
   check_image clamav clamav pass
+  check_image livekit livekit pass
+  check_image prometheus prometheus pass
+  check_image livekit prometheus fail
+  check_image prometheus livekit fail
   check_image clamav backend fail
   check_image api clamav fail
   check_image api frontend fail

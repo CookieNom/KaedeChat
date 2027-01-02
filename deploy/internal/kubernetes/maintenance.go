@@ -62,16 +62,22 @@ func (m Maintenance) inventory(ns string) (map[Resource]Object, []Resource, erro
 	var order []Resource
 	for r, item := range next {
 		if r.Kind == "StatefulSet" && before[r] != nil && !sameResource(before[r], item) {
-			scanner := r.Name == "clamav" && containerImageOnly(before[r], item, r.Name, m.Source.Images[r.Name], m.Target.Images[r.Name])
-			if !scanner && !capacityOnly(before[r], item, capacity.Image(m.Source.Images), capacity.Image(m.Target.Images)) {
+			rebuild := (r.Name == "clamav" || r.Name == "prometheus") && containerImageOnly(before[r], item, r.Name, m.Source.Images[r.Name], m.Target.Images[r.Name])
+			if !rebuild && !capacityOnly(before[r], item, capacity.Image(m.Source.Images), capacity.Image(m.Target.Images)) {
 				return nil, nil, fmt.Errorf("unsupported data changes to %s", r.Name)
 			}
 			before[r] = item
 			order = append(order, r)
 		} else if r.Kind == "Deployment" {
 			if r.disruptive() && before[r] != nil && !sameResource(before[r], item) {
-				if !strings.HasSuffix(r.Name, "-bridge") || !containerImageOnly(before[r], item, r.Name, m.Source.Images["caddy"], m.Target.Images["caddy"]) {
-					return nil, nil, errors.New("bridge change exceeds the approved image update")
+				role := "caddy"
+				if r.Name == "livekit" {
+					role = r.Name
+				} else if !strings.HasSuffix(r.Name, "-bridge") {
+					return nil, nil, fmt.Errorf("unsupported deployment change to %s", r.Name)
+				}
+				if !containerImageOnly(before[r], item, r.Name, m.Source.Images[role], m.Target.Images[role]) {
+					return nil, nil, fmt.Errorf("change to %s exceeds the approved image update", r.Name)
 				}
 				before[r] = item
 			}

@@ -92,16 +92,24 @@ func (c *Client) checkImagePolicy(ctx context.Context, component platform.Compon
 	if err != nil || !ok || !live.Status.ConditionStatus.Ready {
 		return errors.New("Kyverno has not marked this image policy ready")
 	}
+	expected := warned
+	if enforce {
+		expected = rejected
+	}
 	for _, m := range manifests {
+		for _, role := range platform.SignedServices(m) {
+			if err = c.policyProbe(ctx, role, m.Images[role], accepted); err != nil {
+				return err
+			}
+			if err = c.policyProbe(ctx, role, m.Images["backend"], expected); err != nil {
+				return err
+			}
+		}
 		for _, pair := range [][2]string{{"api", "backend"}, {"public", "backend"}, {"frontend", "frontend"}, {"clamav", "clamav"}} {
 			if err = c.policyProbe(ctx, pair[0], m.Images[pair[1]], accepted); err != nil {
 				return err
 			}
 		}
-	}
-	expected := warned
-	if enforce {
-		expected = rejected
 	}
 	// Swap signed roles so the test exercises the pin check without
 	// fetching an unknown image or contacting an attacker-controlled registry.

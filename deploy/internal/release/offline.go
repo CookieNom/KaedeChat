@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -106,6 +107,9 @@ func Remap(path string, manifests ...*Manifest) error {
 		}
 	}
 	for _, m := range manifests {
+		if m.mirroredFrom == nil {
+			m.mirroredFrom = maps.Clone(m.Images)
+		}
 		for k, image := range m.Images {
 			name, digest, _ := strings.Cut(image, "@")
 			tag := ""

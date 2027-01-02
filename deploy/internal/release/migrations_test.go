@@ -2,10 +2,61 @@ package release
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	deploy "github.com/CookieNom/KaedeChat/deploy"
 )
+
+func TestReviewedServiceRebuild(t *testing.T) {
+	data, err := deploy.Assets.ReadFile("server-images.json")
+	var pins map[string]string
+	if err != nil || json.Unmarshal(data, &pins) != nil {
+		t.Fatal("missing upstream catalog")
+	}
+	for _, role := range []string{"livekit", "prometheus"} {
+		source := Manifest{Digest: hash([]byte("prior")), Version: "1.0.0", QueueProtocol: 1, Images: map[string]string{role: pins[role]}}
+		prefix := "ghcr.io/cookienom/kaedechat/" + role + "@sha256:"
+		target := Manifest{Version: "1.0.1", QueueProtocol: 1, Images: map[string]string{role: prefix + hash([]byte("patched"))}}
+		if MaintenanceTransition(&source, &target, false) == nil {
+			t.Fatal("missing approval", role)
+		}
+		target.MaintenancePaths = map[string]MigrationPath{source.Digest: {Revisions: []string{}}}
+		for _, from := range []string{pins[role], prefix + hash([]byte("previous"))} {
+			source.Images[role] = from
+			if err := MaintenanceTransition(&source, &target, false); err != nil {
+				t.Fatal(role, err)
+			}
+		}
+		other := "registry.invalid/other@sha256:" + hash([]byte("unknown"))
+		source.Images[role] = other
+		if MaintenanceTransition(&source, &target, false) == nil {
+			t.Fatal("unrecognized source", role)
+		}
+		source.Images[role], target.Images[role] = pins[role], other
+		if MaintenanceTransition(&source, &target, false) == nil {
+			t.Fatal("unrecognized replacement", role)
+		}
+		target.Images[role] = prefix + hash([]byte("patched"))
+		path := filepath.Join(t.TempDir(), "mirrors.json")
+		if err := os.WriteFile(path, []byte(`{"`+role+`":"mirror.invalid/service"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Remap(path, &source, &target); err != nil {
+			t.Fatal(err)
+		}
+		if err := MaintenanceTransition(&source, &target, false); err != nil {
+			t.Fatal("mirrored rebuild", role, err)
+		}
+		target.Images[role] = "mirror.invalid/service@sha256:" + hash([]byte("substituted"))
+		if MaintenanceTransition(&source, &target, false) == nil {
+			t.Fatal("changed mirror digest", role)
+		}
+	}
+}
 
 func TestOnlinePlanBoundary(t *testing.T) {
 	baseline := []byte("installed")

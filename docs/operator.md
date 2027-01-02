@@ -1034,6 +1034,13 @@ pinned reference. Review every digest change before renewing the approval.
 Copies go to `ghcr.io/cookienom/kaedechat-upstream` and preserve the
 original index digest.
 
+LiveKit and Prometheus temporarily use [patched source builds](../TODO.md#temporary-security-fixes)
+in signed releases. The upstream pins in `deploy/server-images.json` remain
+development defaults. Keep these roles out of mirror approvals. Refresh their
+source, module checksums and toolchain pins in `deploy/vendor-fixes/` when
+updating the builds. Unchanged recipes reuse signed release digests and
+rescan both architectures. Changing either service requires maintenance.
+
 Build the scanner with `docker build --pull --no-cache -t kaede-clamav:local deploy/clamav`
 and test it with `bash deploy/tests/scanner.sh kaede-clamav:local`.
 Refresh both image digests in `deploy/clamav/Dockerfile` when preparing a release.
@@ -1786,7 +1793,8 @@ headroom allow imports to resume automatically.
 On Production clusters with Kyverno 1.20.0 use the
 [ImageValidatingPolicy](https://kyverno.io/docs/policy-types/image-validating-policy/)
 integration to verify the signed backend, frontend and ClamAV indexes at
-admission. It requires the original registry references and access to
+admission. It also checks LiveKit and Prometheus when the release uses
+Kaede's signed rebuilds. It requires the original registry references and access to
 their signatures. Use CLI digest verification alone for disconnected
 mirrors. Protect the workload labels and namespace with Kubernetes RBAC.
 This policy selects labeled Kaede application Pods and excludes vendor
@@ -1806,11 +1814,11 @@ kaedectl infra image-policy --mode audit --cluster TARGET.json \
    itself without contacting Kubernetes.
 2. Wait for readiness and repeat the preview with `--check`. Signed images
    must pass in their assigned roles. Expect warnings when the probes swap
-   the backend and frontend images or the backend and ClamAV images.
+   the backend image with a frontend, ClamAV or signed service image.
    The probes use server-side dry runs
    and create no Pods.
 3. Review the audit reports. Repeat the preview, approval and check with
-   `--mode enforce`. All five role mismatches must now be denied. An
+   `--mode enforce`. All role mismatches must now be denied. An
    unavailable webhook or registry blocks the check.
 4. Before an upgrade include `--from-release OLD/release.json --from-version
    "$OLD_VERSION"` throughout both modes to cover the compatible rollback
@@ -2608,7 +2616,11 @@ workflow checks this list against every published stable server channel.
 Release maintainers can authorize an exact upgrade in `deploy/maintenance.json`
 using `{"1.2.4":{"<SHA-256 of previous release.json>":["revision1","revision2"]}}`.
 List every new revision in order. Use an empty array for a settings schema or
-proxy image change without migrations. Review the migrations and rehearse a
+proxy image change without migrations. Use the same review for a LiveKit or
+Prometheus rebuild. The source must use the pinned upstream image or a prior
+Kaede rebuild. Check that the new build preserves the Prometheus data format
+and LiveKit configuration. Keep topology and mounts unchanged.
+Review the migrations and rehearse a
 restore before signing. Existing settings must validate. Changes to migration
 history, storage engines, queue protocols and topology require separate
 conversion. Managed platforms are excluded. Keep secret bindings unchanged.

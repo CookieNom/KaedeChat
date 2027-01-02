@@ -46,6 +46,10 @@ func (c *Client) CheckImages(ctx context.Context, items []Object, images map[str
 			checked[ctr.Image] = true
 			command := []string{"/bin/sh", "-ec", ":"}
 			switch role {
+			case "livekit":
+				command = []string{"/livekit-server", "--version"}
+			case "prometheus":
+				command = []string{"/bin/prometheus", "--version"}
 			case "grafana":
 				// The distroless image does not include a shell.
 				command = []string{"/usr/share/grafana/bin/grafana", "--version"}

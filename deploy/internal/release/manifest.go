@@ -24,6 +24,7 @@ var rendererSHA256 string
 // Versions are stable server tags without the server-v prefix.
 type Manifest struct {
 	installedOnly bool
+	mirroredFrom  map[string]string
 	// Derived from authenticated bytes only.
 	Revoked           map[string]bool          `json:"-"`
 	Digest            string                   `json:"-"`
@@ -140,6 +141,18 @@ func (m Manifest) Check(policy Policy) error {
 func VerifyInstalled(ctx context.Context, path, version string, policy Policy) (*Manifest, error) {
 	policy.installedOnly = true
 	return Verify(ctx, path, version, policy)
+}
+
+// VerifyPolicySource checks a previous release's pins without requiring its
+// renderer. Admission must still reject every withdrawn image and artifact.
+func VerifyPolicySource(ctx context.Context, path, version string, policy Policy) (*Manifest, error) {
+	policy.metadataOnly = true
+	m, err := Verify(ctx, path, version, policy)
+	if err != nil {
+		return nil, err
+	}
+	m.installedOnly = true
+	return m, nil
 }
 
 // Verify reads the manifest exactly once and supplies those same bytes to the

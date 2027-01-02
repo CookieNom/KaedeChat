@@ -2,12 +2,61 @@ package kubernetes
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 	"github.com/CookieNom/KaedeChat/deploy/internal/render"
 )
+
+func TestMaintenanceServiceRebuilds(t *testing.T) {
+	s, err := config.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GRAFANA_ADMIN_PASSWORD"} {
+		if err := s.SetSecret(key, "only-a-test-"+key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Config.SetFields(map[string]string{
+		"settings.KAEDE_VOICE_ENABLED": "true", "settings.KAEDE_OBSERVABILITY_ENABLED": "true",
+		"settings.LIVEKIT_TURN_CERT_PATH": "/tls/fullchain.pem", "settings.LIVEKIT_TURN_KEY_PATH": "/tls/privkey.pem",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	renderRelease := func(version string) (*release.Manifest, []Object) {
+		images := map[string]string{"livekit": "voice:" + version, "prometheus": "metrics:" + version}
+		for _, role := range []string{"backend", "frontend", "clamav", "capacity", "postgres", "garage", "dragonfly", "caddy", "loki", "grafana"} {
+			images[role] = role + ":stable"
+		}
+		list, err := render.KubernetesWithFiles(s, render.Options{Namespace: "test", Backend: images["backend"], Frontend: images["frontend"], Images: images})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &release.Manifest{Images: images}, list["items"].([]Object)
+	}
+	var m Maintenance
+	m.Source, m.Previous = renderRelease("old")
+	m.Target, m.Desired = renderRelease("new")
+	next, order, err := m.inventory("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Resource{{"Deployment", "livekit"}, {"StatefulSet", "prometheus"}} {
+		if !slices.Contains(order, r) {
+			t.Fatal("missing service restart", r)
+		}
+		spec := next[r]["spec"].(Object)
+		count := spec["replicas"]
+		spec["replicas"] = 2
+		if _, _, err := m.inventory("test"); err == nil {
+			t.Fatal("accepted topology change", r)
+		}
+		spec["replicas"] = count
+	}
+}
 
 func TestBundledMaintenance(t *testing.T) {
 	s, err := config.New("production", "chat.example.org")

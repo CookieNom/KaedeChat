@@ -33,8 +33,10 @@ func TestImageCheckIsolation(t *testing.T) {
 			if strings.Contains(string(raw), `"pool":"media"`) {
 				return nil, errors.New("unavailable")
 			}
-			if strings.Contains(string(raw), "broker-image") && !strings.Contains(string(raw), `"/usr/local/bin/dragonfly","--version"`) {
-				t.Fatal("broker check must exit without serving")
+			for image, binary := range map[string]string{"broker-image": "/usr/local/bin/dragonfly", "voice-image": "/livekit-server", "metrics-image": "/bin/prometheus"} {
+				if strings.Contains(string(raw), image) && !strings.Contains(string(raw), `"`+binary+`","--version"`) {
+					t.Fatal(image, "check must exit without serving or requiring a shell")
+				}
 			}
 			for _, part := range []string{"private", "hostNetwork", "TOKEN", "volumes"} {
 				if strings.Contains(string(raw), part) {
@@ -53,7 +55,9 @@ func TestImageCheckIsolation(t *testing.T) {
 	fixture := sampleWorkload("test-image")
 	broker := sampleWorkload("broker-image")
 	broker["kind"] = "StatefulSet"
-	if err := c.CheckImages(context.Background(), []Object{fixture, fixture, broker}, map[string]string{"frontend": "test-image", "dragonfly": "broker-image"}); err != nil || count != 2 {
+	items := []Object{fixture, fixture, broker, sampleWorkload("voice-image"), sampleWorkload("metrics-image")}
+	pins := map[string]string{"frontend": "test-image", "dragonfly": "broker-image", "livekit": "voice-image", "prometheus": "metrics-image"}
+	if err := c.CheckImages(context.Background(), items, pins); err != nil || count != 4 {
 		t.Fatal(count, err)
 	}
 

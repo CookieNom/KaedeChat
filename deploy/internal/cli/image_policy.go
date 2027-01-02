@@ -35,7 +35,7 @@ func (o *options) imagePolicy() *cobra.Command {
 		manifests := []*release.Manifest{next}
 		if prior != "" {
 			policy.Revoked = next.Revoked
-			old, e := release.Verify(ctx, prior, oldVersion, policy)
+			old, e := release.VerifyPolicySource(ctx, prior, oldVersion, policy)
 			if e != nil {
 				return e
 			}

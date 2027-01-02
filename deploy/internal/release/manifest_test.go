@@ -52,6 +52,9 @@ func TestReleaseMetadata(t *testing.T) {
 		if candidate.Check(policy) == nil {
 			t.Fatal("accepted incompatible renderer")
 		}
+		if err := candidate.Check(Policy{metadataOnly: true}); err != nil {
+			t.Fatal("prior admission pins should be readable across renderer changes", err)
+		}
 		if err := candidate.Check(Policy{installedOnly: true, Installer: "1.0.0"}); err != nil {
 			t.Fatal("blocked installed source", err)
 		}
@@ -114,6 +117,11 @@ func TestChannelBinding(t *testing.T) {
 		if _, err := checkChannel(encoded, raw, m.Version, p); err == nil {
 			t.Fatal("withdrawn target accepted")
 		}
+		p.metadataOnly = true
+		if _, err := checkChannel(encoded, raw, m.Version, p); err == nil {
+			t.Fatal("withdrawn admission source accepted")
+		}
+		p.metadataOnly = false
 		p.installedOnly = true
 		source, err := checkChannel(encoded, raw, m.Version, p)
 		if err != nil || !source.Withdrawn(source.Revoked) || !source.installedOnly {

@@ -12,11 +12,29 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
+func TestUpstreamServicesKeepDigestVerification(t *testing.T) {
+	images := map[string]string{}
+	for i, name := range []string{"backend", "frontend", "clamav", "livekit", "prometheus"} {
+		images[name] = "registry.invalid/" + name + "@sha256:" + strings.Repeat(string("abcde"[i]), 64)
+	}
+	manifest := &release.Manifest{Version: "1.2.2", Images: images}
+	component, err := platform.ImagePolicy("chat", true, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(component.Objects)
+	if err != nil || strings.Contains(string(raw), "livekit") || strings.Contains(string(raw), "prometheus") {
+		t.Fatal("a legacy vendor service would require a Kaede signature")
+	}
+}
+
 func TestRequireAuditedImagePolicy(t *testing.T) {
 	manifest := &release.Manifest{Version: "1.2.3", Images: map[string]string{
-		"backend":  "registry.invalid/backend@sha256:" + strings.Repeat("a", 64),
-		"frontend": "registry.invalid/frontend@sha256:" + strings.Repeat("b", 64),
-		"clamav":   "registry.invalid/clamav@sha256:" + strings.Repeat("c", 64),
+		"backend":    "registry.invalid/backend@sha256:" + strings.Repeat("a", 64),
+		"frontend":   "registry.invalid/frontend@sha256:" + strings.Repeat("b", 64),
+		"clamav":     "registry.invalid/clamav@sha256:" + strings.Repeat("c", 64),
+		"livekit":    "ghcr.io/cookienom/kaedechat/livekit@sha256:" + strings.Repeat("d", 64),
+		"prometheus": "ghcr.io/cookienom/kaedechat/prometheus@sha256:" + strings.Repeat("e", 64),
 	}}
 	client := Client{target: Target{ClusterUID: "uid", Namespace: "chat"}}
 	var live Object
@@ -33,6 +51,11 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		meta["annotations"] = Object{"keep": "yes"}
 		live["status"] = Object{"conditionStatus": Object{"ready": ready}}
 		b, _ := json.Marshal(live)
+		for _, role := range []string{"livekit", "prometheus"} {
+			if !strings.Contains(string(b), manifest.Images[role]) || !strings.Contains(string(b), "== '"+role+"'") {
+				t.Fatal("signed service missing from policy", role)
+			}
+		}
 		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], manifest.Images["clamav"], "== 'clamav'", "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`, `"background":{"enabled":false}`, `"pods/ephemeralcontainers"`, "'public'"} {
 			if !strings.Contains(string(b), literal) {
 				t.Fatal("policy lacks", literal)
@@ -92,7 +115,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 			return accepted, nil
 		}
 		expected := manifest.Images["backend"]
-		if role == "frontend" || role == "clamav" {
+		if role == "frontend" || role == "clamav" || role == "livekit" || role == "prometheus" {
 			expected = manifest.Images[role]
 		}
 		if pod.Spec.Containers[0].Image != expected {
@@ -122,7 +145,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		}
 	}
 	negative = warned
-	for _, role := range []string{"api", "public", "frontend", "clamav"} {
+	for _, role := range []string{"api", "public", "frontend", "clamav", "livekit", "prometheus"} {
 		skippedRole = role
 		if review(true, false) == nil {
 			t.Fatalf("enforcement allowed while %s skipped admission", role)
