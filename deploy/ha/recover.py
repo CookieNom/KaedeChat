@@ -144,6 +144,31 @@ def save(path, data):
         os.close(directory)
 
 
+def load_broker(path, nodes):
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return None
+    state = json.loads(raw)
+    if (
+        not isinstance(state, dict)
+        or state.get("nodes") != nodes
+        or not isinstance(state.get("primary"), str)
+        or state["primary"] not in nodes
+        or not isinstance(state.get("observed"), (float, int))
+        or not isinstance(state.get("runs"), dict)
+        or state["primary"] not in state["runs"]
+        or not state["runs"].keys() <= nodes.keys()
+        or (state["observed"] != 0 and state["runs"].keys() != nodes.keys())
+        or not all(
+            isinstance(run, str) and re.fullmatch("[0-9a-f]{40}", run)
+            for run in state["runs"].values()
+        )
+    ):
+        raise ValueError("invalid broker state or changed inventory, verify topology")
+    return state
+
+
 def reconcile(nodes, state, token, path):
     live = snapshot(nodes)
     runs = {node: info["run_id"] for node, info in live.items()}
@@ -305,7 +330,6 @@ def main():
     with Path("recovery.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         path = Path("broker.json")
-        state = json.loads(path.read_text()) if path.exists() else None
         failures = []
         errors = (
             RuntimeError,
@@ -322,6 +346,7 @@ def main():
                 args.token_file if args.expire_rpc else None,
             )
             try:
+                state = load_broker(path, nodes)
                 if not reconcile(nodes, state, args.token_file, path):
                     failures.append("broker replication degraded")
             except errors as exc:

@@ -1,3 +1,4 @@
+from contextlib import chdir
 import json
 from pathlib import Path
 import sys
@@ -39,6 +40,27 @@ class RecoveryTest(unittest.TestCase):
 
     def run_pass(self):
         return recover.reconcile(self.nodes, self.state, None, self.path)
+
+    def test_corrupt_broker_state_does_not_block_storage_or_reinitialize(self):
+        with (
+            chdir(self.path.parent),
+            patch.object(sys, "argv", ["recover.py", "--token-file", "unused"]),
+            patch.object(recover, "repair_storage") as storage,
+            patch.object(recover, "snapshot") as snapshot,
+        ):
+            Path("nodes.json").write_text(json.dumps(self.nodes))
+            for raw in (
+                "{",
+                "null",
+                json.dumps(dict(self.state, runs={"1": "1" * 40})),
+            ):
+                self.path.write_text(raw)
+                with self.assertRaisesRegex(SystemExit, "^broker:"):
+                    recover.main()
+                storage.assert_called_once_with(self.nodes, Path("garage.json"), None)
+                storage.reset_mock()
+                snapshot.assert_not_called()
+                self.assertEqual(self.path.read_text(), raw)
 
     def test_missing_stale_or_divergent_replicas_cannot_promote(self):
         for field, value in [
@@ -96,7 +118,7 @@ class RecoveryTest(unittest.TestCase):
                     ),
                 ],
             )
-            self.state = json.loads(self.path.read_text())
+            self.state = recover.load_broker(self.path, self.nodes)
             self.assertEqual(self.state["primary"], "2")
             broker.reset_mock()
             with self.assertRaises(RuntimeError):
