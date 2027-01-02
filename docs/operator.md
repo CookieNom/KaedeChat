@@ -2443,7 +2443,7 @@ volume bindings, migration files and stored signing identity. It prints the
 inventory fingerprint and credential references without changing workloads.
 
 For the setup layouts shipped at `fbbde11f` and `74cbda8d` (also used by
-`de9e4d78` and `fbe7db1f`), the installer
+`de9e4d78`, `fbe7db1f` and `267b036e`), the installer
 saves the verified Caddy, monitoring and environment templates from the
 original revision. The latter layout includes the public pages service
 and two workers with startup and readiness probes.
@@ -2531,7 +2531,7 @@ native installation at the same signed version.
 If the original setup database needs migrations before its first signed
 release, check `setup_restore_paths` in the target release for the full
 deployed Git revision. Reaching database revision `b4f6c83e7d21` takes eight
-migrations from `fbbde11f` or six from `74cbda8d`, `de9e4d78` or `fbe7db1f`. These paths
+migrations from `fbbde11f` or six from `74cbda8d`, `de9e4d78`, `fbe7db1f` or `267b036e`. These paths
 require a fresh backup from the adopted installation with a matching
 `setup_migration_sha256` in its receipt. Keep the old workloads, volumes
 and checkout available for recovery.

@@ -51,6 +51,7 @@ def setup_paths(target):
     for revision in (
         "de9e4d78d9672e7e391264a6ae3f8a7effc81fc1",
         "fbe7db1f49fc1f00fd0271bcd72a6e65f63b9636",
+        "267b036e5ea49af85469cb14c36c105a50f47601",
     ):
         paths[revision] = paths["74cbda8d11056d9b759502cc92162be5a1848e9d"]
     return paths
