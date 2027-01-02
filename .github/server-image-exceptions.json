@@ -1,4 +1,11 @@
 {
+  "cnpg-postgres": {
+    "image": "ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:cb0df38ed4d267f315463f12b02966494330d40b496b44b0be9bee03be5e7b8b",
+    "secret": {
+      "target": "/etc/ssl/private/ssl-cert-snakeoil.key",
+      "rule": "private-key"
+    }
+  },
   "postgres": {
     "image": "postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
     "type": "gobinary",

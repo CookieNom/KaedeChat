@@ -116,6 +116,28 @@ cp fixture.json "$report"
             self.assertIn("Secret scan failed", secret.stderr)
             self.assertIn("Rule test-key: 1", secret.stderr)
             self.assertNotIn("synthetic-private-data", secret.stdout + secret.stderr)
+
+            pins = json.loads((script.parents[2] / "deploy/server-images.json").read_text())
+            pg = pins["cnpg-postgres"]
+            placeholder = {"Class": "secret", "Target": "/etc/ssl/private/ssl-cert-snakeoil.key",
+                           "Secrets": [{"RuleID": "private-key", "Match": "synthetic-private-data"}]}
+            (root / "pins.json").write_text(json.dumps({"cnpg-postgres": pg}))
+            accepted = run([inventory, placeholder])
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertIn("Reviewed Debian placeholder", accepted.stdout)
+            self.assertNotIn("synthetic-private-data", accepted.stdout + accepted.stderr)
+            for hits in ([placeholder | {"Target": "/controller/certificates/server.key"}],
+                         [placeholder | {"Secrets": [{"RuleID": "other"}]}],
+                         [placeholder, placeholder],
+                         [placeholder, {"Secrets": [{"RuleID": "other"}]}]):
+                rejected = run([inventory, *hits])
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("Secret scan failed", rejected.stderr)
+                self.assertNotIn("synthetic-private-data", rejected.stdout + rejected.stderr)
+            for role, image in (("postgres", pg), ("cnpg-postgres", pg.split("@")[0] + "@sha256:" + "a" * 64)):
+                (root / "pins.json").write_text(json.dumps({role: image}))
+                self.assertNotEqual(run([inventory, placeholder]).returncode, 0)
+
             packages = [{"Name": "pip"}, {"Name": "redis"}, {"Name": "nginx"}]
             runtime = {"Class": "lang-pkgs", "Packages": packages}
             partial = run([inventory, runtime], vendors=False)
@@ -178,7 +200,6 @@ cp fixture.json "$report"
 
             # Matching the approved image alone cannot establish which Rust
             # lock to scan when the platform report lacks a source revision.
-            pins = json.loads((script.parents[2] / "deploy/server-images.json").read_text())
             (root / "pins.json").write_text(json.dumps({"meilisearch": pins["meilisearch"]}))
             unverified = run([inventory])
             self.assertNotEqual(unverified.returncode, 0)

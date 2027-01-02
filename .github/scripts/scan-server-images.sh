@@ -168,12 +168,28 @@ while IFS=$'\t' read -r role image; do
     [.Severity, $id, .PkgName, .InstalledVersion, .FixedVersion, $source, ($score // "unscored")] |
     @tsv' "$report" > findings.tsv
   awk -F '\t' '{print; if ($1 == "BLOCKING") blocked=1} END {exit blocked}' findings.tsv || failed=1
-  if ! jq -e 'all(.Results[]?; (.Secrets | length) == 0)' "$report" >/dev/null; then
+  # cnpg_pitr.sh checks the active TLS configuration before and after recovery.
+  # Accept exactly one Debian placeholder. Never print the matched material.
+  if ! secret_status=$(jq -er --slurpfile rules "$exceptions" --arg role "$role" --arg image "$image" \
+    --argjson vendor "$VENDORS" '
+    $rules[0]["cnpg-postgres"] as $pin |
+    [.Results[]? | . as $result |
+      if .Secrets == null then empty
+      elif (.Secrets | type) == "array" then .Secrets[]
+      else error("invalid secret inventory") end |
+      {class: $result.Class, target: $result.Target, rule: .RuleID}] as $hits |
+    if $hits == [] then "clean"
+    elif $vendor and $role == "cnpg-postgres" and $image == $pin.image
+      and $hits == [($pin.secret + {class: "secret"})]
+    then "reviewed"
+    else false end' "$report"); then
     echo "Secret scan failed for $role on $arch (matches withheld)" >&2
     jq -r '[.Results[]?.Secrets[]? | .RuleID // "unknown" |
       select(test("^[a-zA-Z0-9_.-]{1,80}$"))] | group_by(.)[] |
       "Rule \(.[0]): \(length) match(es)"' "$report" >&2
     failed=1
+  elif [[ "$secret_status" == reviewed ]]; then
+    echo "Reviewed Debian placeholder key in cnpg-postgres on $arch"
   fi
 done < images.tsv
 exit "$failed"

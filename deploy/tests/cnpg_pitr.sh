@@ -106,7 +106,18 @@ k -n restore create secret generic s3 --from-env-file="$w/reader.env"
 k -n restore apply -f "$w/store.yaml"
 
 k create -f "$w/input.json"
+verify_operator_tls() {
+    local settings
+    settings=$(k -n "$1" exec "$2" -c postgres -- psql -XAt -v ON_ERROR_STOP=1 -d kaede \
+        -c "SELECT current_setting('ssl'), current_setting('ssl_cert_file'), current_setting('ssl_key_file')")
+    if [[ "$settings" != 'on|/controller/certificates/server.crt|/controller/certificates/server.key' ]]; then
+        echo "Expected operator-managed PostgreSQL TLS in $1/$2" >&2
+        return 1
+    fi
+    echo "Verified operator-managed PostgreSQL TLS in $1/$2"
+}
 k -n chat wait --for=condition=Ready cluster.postgresql.cnpg.io/kaede-pg --timeout=300s
+verify_operator_tls chat kaede-pg-1
 sql() { k -n chat exec kaede-pg-1 -c postgres -- psql -XAt -v ON_ERROR_STOP=1 -d kaede "$@"; }
 sql -c 'CREATE TABLE pitr_markers(id int PRIMARY KEY)' -c 'SELECT pg_switch_wal()'
 k -n chat wait --for=jsonpath='{.status.phase}'=completed backups.postgresql.cnpg.io \
@@ -142,6 +153,7 @@ start=$SECONDS
 k create -f "$w/recovery.json"
 k -n restore wait --for=condition=Ready cluster.postgresql.cnpg.io/kaede-recovery --timeout=300s
 echo "Recovery ready after $((SECONDS-start)) seconds"
+verify_operator_tls restore kaede-recovery-1
 recovered=$(k -n restore exec kaede-recovery-1 -c postgres -- psql -XAt -d kaede \
     -c 'SELECT array_agg(id ORDER BY id),pg_is_in_recovery() FROM pitr_markers')
 test "$recovered" = '{1}|f'

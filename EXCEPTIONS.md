@@ -15,7 +15,6 @@ These are temporary risk acceptances, including uncertain and configuration-depe
 paths. LiveKit JSON decoding and Prometheus HTTP parsing have reachable inputs.
 Limit voice access to authorized participants and keep monitoring private.
 Keep database clients restricted and review XML use before enabling extensions.
-The CloudNativePG private key finding remains a separate release blocker.
 
 Scope covers only the exact third-party digests below on Linux AMD64 and ARM64.
 [Machine rules](.github/server-image-exceptions.json) under `_temporary` match the
@@ -278,6 +277,20 @@ The CVSS column gives the score followed by the scoring version.
 | [CVE-2026-97047](https://www.cve.org/CVERecord?id=CVE-2026-97047) | 7.5 v3.1 | `golang.org/x/net` `v0.63.0`<br>`stdlib` `v1.27.4` | Prometheus and promtool link Go HTTP handlers. Static scrape targets do not act as an arbitrary reverse proxy. Reassess external service discovery or added proxies. |
 | [CVE-2026-97048](https://www.cve.org/CVERecord?id=CVE-2026-97048) | 7.5 v3.1 | `stdlib` `v1.27.4` | The query handlers parse HTTP form data. Internal clients can supply the affected headers. Keep monitoring private and require a build with fixed Go HTTP parsing. |
 | [CVE-2026-97050](https://pkg.go.dev/vuln/GO-2026-7038) | 7.5 v3.1 | `stdlib` `v1.27.4` | Go JSON decoding can exhaust resources. Keep the monitoring API private and restrict discovery and configuration inputs. Replace with a vendor build using Go 1.27.5 or later. |
+
+## CloudNativePG Debian placeholder key · added 2027-01-02
+
+Trivy rule `private-key` has no CVE or CVSS score. The [exception](.github/server-image-exceptions.json)
+allows exactly one finding at `/etc/ssl/private/ssl-cert-snakeoil.key` in the
+`cnpg-postgres` vendor image `ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:cb0df38ed4d267f315463f12b02966494330d40b496b44b0be9bee03be5e7b8b`
+on Linux AMD64 and ARM64. Any additional secret fails the scan.
+
+[Debian generates this default key](https://manpages.debian.org/trixie/ssl-cert/make-ssl-cert.8.en.html).
+Anyone with the image can read it. Never use it for TLS. The [recovery drill](deploy/tests/cnpg_pitr.sh)
+requires TLS and the [operator certificate and key](https://cloudnative-pg.io/docs/1.31/postgresql_conf/)
+under `/controller/certificates/` on both source and restored PostgreSQL servers.
+Remove the rule when the image changes or the key disappears. Recheck the TLS
+settings on every operator upgrade and revoke the exception if the paths change.
 
 ## Server runtime images · added 2027-01-01
 
