@@ -416,13 +416,12 @@ async def read_gap(
     floor = eviction_floor(guild, channel)
     snapshot_head = getattr(channel, "replica_snapshot_through_id", None)
     boundary = max(snapshot_head or 0, floor or 0)
-    full_ready = (
-        mode is None and not had_checkpoints and not missing_anchor and guild.sync_status == "ready"
-    )
+    local_ready = not had_checkpoints and not missing_anchor and guild.sync_status == "ready"
     # An older home does not send history heads. Preserve its empty live
     # probe, but never infer continuity between two stored messages.
     if (
-        full_ready
+        local_ready
+        and mode in {None, "selective"}
         and direction == "after"
         and cursor is not None
         and (floor is None or cursor > floor)
@@ -438,7 +437,7 @@ async def read_gap(
     ):
         return local
     ids = [int(str(item["id"])) for item in local]
-    if full_ready and snapshot_head is not None:
+    if local_ready and mode is None and snapshot_head is not None:
         if direction in {"before", "latest"} and boundary == 0:
             if local and len(local) < limit:
                 local[-1]["history_page_complete"] = True
@@ -475,8 +474,13 @@ async def read_gap(
                 return unavailable(local)
         return local
     # A failed lease renewal alone doesn't make a full local page incomplete.
-    # A short tail above an eviction or snapshot boundary still needs paging.
-    renewal_only = renew and not gap and (not boundary or len(local) == limit)
+    # A short tail needs an explicit empty snapshot head and no eviction.
+    renewal_only = (
+        renew
+        and local_ready
+        and not gap
+        and (len(local) == limit or (snapshot_head == 0 and floor is None))
+    )
     if not await peer_advertises(session, guild.origin_domain, CAPABILITY):
         if mode == "proxy":
             return unavailable([])
@@ -552,7 +556,9 @@ async def read_gap(
             },
         )
     if response is None or response.status_code != 200:
-        if renewal_only and response is not None and response.status_code == 409:
+        if renewal_only and (
+            response is None or response.status_code in {409, 429} or response.status_code >= 500
+        ):
             return local
         if (
             response is not None

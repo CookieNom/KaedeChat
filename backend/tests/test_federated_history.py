@@ -1599,6 +1599,14 @@ async def test_interactive_history_live_end_is_not_a_gap(monkeypatch):
     tail = [{"id": "102", "origin_domain": "home.example"}]
     assert await guild_pages.read_gap(*args, [], None, latest, None, 1) == []
     capability.assert_not_awaited()
+    channel.federation_delivery = "selective"
+    assert await guild_pages.read_gap(*args, [], None, latest, None, 1) == []
+    capability.assert_not_awaited()
+    checkpoint = tail[0] | {"history_checkpoint": True}
+    with pytest.raises(HTTPException) as gap:
+        await guild_pages.read_gap(*args, [checkpoint], None, previous, None, 1)
+    assert gap.value.status_code == 503
+    channel.federation_delivery = None
     page = await guild_pages.read_gap(*args, list(tail), None, previous, None, 50)
     assert page[-1]["history_page_error_code"] == guild_pages.UNAVAILABLE
     around = [*tail, {"id": "97", "origin_domain": "home.example"}]
@@ -1909,9 +1917,42 @@ async def test_interactive_history_authority_opt_in_and_revocation(
                 assert full == [tail]
                 short = await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 3)
                 assert short[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
-            channel.federation_delivery = None
-            await session.flush()
             patch.setattr(guild_pages, "peer_advertises", AsyncMock(return_value=True))
+            for failure in (
+                guild_pages.FederationNetworkError(),
+                guild_pages.FederationRequestBusy(),
+                httpx.Response(429),
+                httpx.Response(503),
+                httpx.Response(404, json={"code": "HTTP_404"}),
+            ):
+                request.side_effect = [failure, failure]
+                full = await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 1)
+                assert full == [tail]
+                short = await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 3)
+                assert short[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
+            request.side_effect = None
+            request.return_value = httpx.Response(403)
+            with pytest.raises(HTTPException) as denied:
+                await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 1)
+            assert denied.value.status_code == 404
+            request.return_value = httpx.Response(503)
+            guild.replica_evicted_through_id = None
+            channel.replica_snapshot_through_id = None
+            await session.flush()
+            short = await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 3)
+            assert short[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
+            channel.replica_snapshot_through_id = 0
+            await session.flush()
+            assert await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 3) == [tail]
+            channel.federation_delivery = "proxy"
+            await session.flush()
+            with pytest.raises(HTTPException) as offline:
+                await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 1)
+            assert offline.value.status_code == 503
+            channel.federation_delivery = None
+            channel.replica_snapshot_through_id = None
+            guild.replica_evicted_through_id = mid + 1
+            await session.flush()
             for body in (b'{"code":"CHANNEL_NOT_FOUND"}', b"not json"):
                 request.return_value = httpx.Response(404, content=body)
                 with pytest.raises(HTTPException) as denied:
