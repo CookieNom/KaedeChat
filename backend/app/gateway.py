@@ -1679,40 +1679,71 @@ async def refresh_visibility_summary(
     return True
 
 
+type _FenceKey = tuple[asyncio.AbstractEventLoop, async_sessionmaker[AsyncSession], int, str]
+type _MemberKey = tuple[int, str]
+type _Fences = dict[_MemberKey, tuple[int, int]]
+
+_pending_fences: dict[_FenceKey, tuple[set[_MemberKey], asyncio.Task[_Fences]]] = {}
+
+
+async def _read_acl_fences(key: _FenceKey, members: set[_MemberKey]) -> _Fences:
+    # Close the batch before starting SQL. A later dispatch must never join
+    # a read whose snapshot could predate a committed permission change.
+    try:
+        await asyncio.sleep(0)
+    finally:
+        pending = _pending_fences.get(key)
+        if pending is not None and pending[0] is members:
+            del _pending_fences[key]
+    _, sessionmaker, guild_id, guild_domain = key
+    async with sessionmaker() as session:
+        rows = await session.execute(
+            select(
+                GuildMember.user_id,
+                GuildMember.user_domain,
+                Guild.permission_generation,
+                GuildMember.member_version,
+            )
+            .join_from(
+                Guild,
+                GuildMember,
+                (GuildMember.guild_id == Guild.id)
+                & (GuildMember.guild_domain == Guild.origin_domain),
+            )
+            .where(
+                Guild.id == guild_id,
+                Guild.origin_domain == guild_domain,
+                tuple_(GuildMember.user_id, GuildMember.user_domain).in_(members),
+                Guild.unavailable.is_(False),
+            )
+        )
+        return {
+            (user_id, domain): (generation, version)
+            for user_id, domain, generation, version in rows
+        }
+
+
 async def current_acl_fence(
     sessionmaker: async_sessionmaker[AsyncSession],
     user: User,
     guild_id: int,
     guild_domain: str,
 ) -> tuple[int, int] | None:
-    """Read the durable authorization generations for one gateway subscriber.
-
-    Dragonfly dispatch is a best-effort projection and may be unavailable after
-    a membership or permission transaction commits.  Guild events therefore
-    cannot use a cached visibility snapshot until its SQL-backed fence has been
-    checked.  A missing membership fails closed immediately.
-    """
-    async with sessionmaker() as session:
-        row = (
-            await session.execute(
-                select(Guild.permission_generation, GuildMember.member_version)
-                .join(
-                    GuildMember,
-                    (GuildMember.guild_id == Guild.id)
-                    & (GuildMember.guild_domain == Guild.origin_domain),
-                )
-                .where(
-                    Guild.id == guild_id,
-                    Guild.origin_domain == guild_domain,
-                    GuildMember.user_id == user.id,
-                    GuildMember.user_domain == user.origin_domain,
-                    Guild.unavailable.is_(False),
-                )
-            )
-        ).one_or_none()
-    if row is None:
-        return None
-    return int(row[0]), int(row[1])
+    """Check durable membership for simultaneous subscribers without caching results."""
+    key = (asyncio.get_running_loop(), sessionmaker, guild_id, guild_domain)
+    member = (user.id, user.origin_domain)
+    pending = _pending_fences.get(key)
+    if pending is None:
+        members = {member}
+        task = asyncio.create_task(_read_acl_fences(key, members))
+        _pending_fences[key] = members, task
+    else:
+        members, task = pending
+        members.add(member)
+    if len(members) >= 256:
+        del _pending_fences[key]
+    # Cancelling one disconnected socket must not cancel its peers' checks.
+    return (await asyncio.shield(task)).get(member)
 
 
 async def build_visibility_summary(

@@ -814,6 +814,74 @@ async def test_ephemeral_delivery_does_not_advance_durable_cursor(
 
 
 @pytest.mark.asyncio
+async def test_acl_fanout_checks_exact_members_and_rechecks_removal(postgres_schema) -> None:
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    for statement in (
+        "CREATE TABLE guilds (id bigint, origin_domain text, permission_generation bigint, "
+        "unavailable boolean)",
+        "CREATE TABLE guild_members (guild_id bigint, guild_domain text, user_id bigint, "
+        "user_domain text, member_version bigint)",
+        "INSERT INTO guilds VALUES (42, 'home.test', 3, false), (42, 'away.test', 5, true)",
+        "INSERT INTO guild_members VALUES (42, 'home.test', 7, 'alpha.test', 8), "
+        "(42, 'home.test', 7, 'beta.test', 9), (42, 'away.test', 7, 'alpha.test', 10)",
+    ):
+        await postgres_schema.execute(text(statement))
+    sessions = async_sessionmaker(postgres_schema)
+
+    async def check(domain: str, guild: str = "home.test") -> tuple[int, int] | None:
+        return await gateway.current_acl_fence(
+            sessions, User(id=7, origin_domain=domain), 42, guild
+        )
+
+    assert await asyncio.gather(check("alpha.test"), check("beta.test"), check("missing.test")) == [
+        (3, 8),
+        (3, 9),
+        None,
+    ]
+    assert await check("alpha.test", "away.test") is None
+    await postgres_schema.execute(text("DELETE FROM guild_members WHERE user_domain='alpha.test'"))
+    assert await check("alpha.test") is None
+
+
+@pytest.mark.asyncio
+async def test_acl_fanout_cannot_join_an_inflight_snapshot() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read(_statement):
+        if started.is_set():
+            return []
+        started.set()
+        await release.wait()
+        return [(7, "alpha.test", 3, 8)]
+
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.execute.side_effect = read
+
+    def sessions():
+        return session
+
+    def check():
+        return gateway.current_acl_fence(
+            sessions, User(id=7, origin_domain="alpha.test"), 42, "home.test"
+        )
+
+    async with asyncio.timeout(5):
+        first, peer = asyncio.create_task(check()), asyncio.create_task(check())
+        await started.wait()
+        assert session.execute.await_count == 1
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await check() is None
+        release.set()
+        assert await peer == (3, 8)
+
+
+@pytest.mark.asyncio
 async def test_guild_delivery_fails_closed_after_lost_membership_dispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
