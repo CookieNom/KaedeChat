@@ -632,8 +632,10 @@ async def test_positive_decision_racing_final_cache_admission_leaves_only_an_orp
     enqueue.assert_awaited_with(media_api.media_cache_gc)
 
 
+@pytest.mark.parametrize("budget", [8192, 6000, 500])
 async def test_remote_media_cache_ceiling_emits_operator_metric(
     monkeypatch: pytest.MonkeyPatch,
+    budget: int,
 ) -> None:
     body = b"\x89PNG\r\n\x1a\n" + (b"a" * 700)
     response = httpx.Response(
@@ -642,7 +644,7 @@ async def test_remote_media_cache_ceiling_emits_operator_metric(
         stream=ChunkStream([body]),
         request=httpx.Request("GET", "https://beta.localhost/media"),
     )
-    session = CacheSession(None, total=8192)
+    session = CacheSession(None, total=max(0, budget - 600))
     redis = object()
     increment = AsyncMock()
     enqueue = AsyncMock()
@@ -668,7 +670,7 @@ async def test_remote_media_cache_ceiling_emits_operator_metric(
     with pytest.raises(HTTPException) as raised:
         await media_api.cache_remote_media(
             cast(Any, session),
-            cast(Any, media_settings()),
+            cast(Any, media_settings(cache_bytes=budget)),
             redis=cast(Any, redis),
             origin_domain="beta.localhost",
             attachment_id=7,
@@ -680,7 +682,10 @@ async def test_remote_media_cache_ceiling_emits_operator_metric(
         redis,
         "federation_remote_media_cache_quota_rejections",
     )
-    enqueue.assert_awaited_once_with(media_api.media_cache_gc)
+    if budget < len(body):
+        enqueue.assert_not_awaited()
+    else:
+        enqueue.assert_awaited_once_with(media_api.media_cache_gc, required_bytes=len(body))
 
 
 @pytest.mark.parametrize("race", ["late_delete", "expired", "concurrent_refresh"])
@@ -1034,8 +1039,26 @@ async def test_failed_physical_orphan_delete_remains_durable_for_retry() -> None
     session.commit.assert_awaited_once()
 
 
-async def test_cache_gc_evicts_below_low_water_when_cache_is_at_limit(
+@pytest.mark.parametrize(
+    ("total", "reserved", "requested", "expected"),
+    [
+        (100, 0, 0, 2),  # Routine sweep restores ten percent headroom.
+        (85, 0, 20, 2),  # Already below the routine target but insufficient space.
+        (80, 5, 20, 2),  # Pending objects consume the same physical budget.
+        (80, 0, 20, 0),  # A duplicate wake after a successful sweep.
+        (50, 35, 70, 0),  # No amount of eviction could fit it alongside reservations.
+        (95, 0, 0, 0),  # A lone large file survives its own post-fill sweep.
+        (95, 0, 5, 0),  # Exact fit.
+        (95, 0, 6, 1),  # A competing download needs the space.
+        (85, 0, 101, 0),  # The limit shrank while the wake was queued.
+    ],
+)
+async def test_cache_gc_makes_room_for_pending_downloads(
     monkeypatch: pytest.MonkeyPatch,
+    total: int,
+    reserved: int,
+    requested: int,
+    expected: int,
 ) -> None:
     candidates = [
         SimpleNamespace(
@@ -1045,10 +1068,10 @@ async def test_cache_gc_evicts_below_low_water_when_cache_is_at_limit(
             object_key=f"beta.example/{index}/original/hash",
             size=size,
         )
-        for index, size in ((7, 4), (8, 7), (9, 20))
+        for index, size in enumerate([95] if total == 95 else [4, 7, total - 11], start=7)
     ]
     session = SimpleNamespace(
-        scalar=AsyncMock(side_effect=[True, 100, 0]),
+        scalar=AsyncMock(side_effect=[True, total, reserved]),
         scalars=AsyncMock(side_effect=[[], candidates]),
         execute=AsyncMock(),
         delete=AsyncMock(),
@@ -1061,10 +1084,11 @@ async def test_cache_gc_evicts_below_low_water_when_cache_is_at_limit(
     removed = await media_jobs.enforce_remote_cache_limit(
         cast(Any, session),
         cast(Any, media_settings(cache_bytes=100)),
+        required_bytes=requested,
     )
 
-    assert removed == 2
-    assert [call.args[0] for call in session.delete.await_args_list] == candidates[:2]
+    assert removed == expected
+    assert [call.args[0] for call in session.delete.await_args_list] == candidates[:expected]
     session.commit.assert_awaited_once()
     assert drain.await_count == 2
 

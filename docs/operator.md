@@ -3303,10 +3303,13 @@ retry after a five-minute cooldown on a quota error.
 
 In-flight limits cover downloads being scanned. Keep the total at least the
 per-origin value and both at least one maximum attachment; raising them only
-adds network, memory, and spool use. The remote cache is a strict ceiling,
-pruned least-recently-used to 90%. When it's full, fetches fail with a
-retryable error and the bundled alert fires, which can mean a stalled
-eviction worker, orphan objects, or an undersized cache.
+adds network, memory, and spool use. The remote cache has a hard limit.
+Cleanup removes the least recently used files toward 90% usage, keeping
+a lone large file until it expires or space is needed. A rejected download
+asks cleanup to make enough room for a retry. Pending deletions still
+count until storage confirms removal. If the cache alert persists, check
+the worker and reserved bytes in `kaedectl doctor`. A file larger than
+the entire cache requires a higher limit before a retry can succeed.
 
 ## Private message search
 

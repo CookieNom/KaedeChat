@@ -81,3 +81,45 @@ tests:
       - alertname: KaedeWorkerScratchPressure
         eval_time: 3m
         exp_alerts: []
+  - name: Cache rejection and replica pauses clear on their own recovery windows
+    interval: 1m
+    input_series:
+      - series: kaede_federation_remote_media_cache_quota_rejections_total
+        values: '0 1+0x17'
+      - series: kaede_federation_replica_quota_paused_guilds
+        values: '0 1+0x5 0+0x10'
+      - series: kaede_federation_replica_retained_bytes
+        values: '80 81+0x15 80'
+      - series: kaede_federation_replica_capacity_bytes
+        values: '100+0x17'
+    alert_rule_test:
+      - alertname: KaedeFederationRemoteMediaCacheFull
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: KaedeFederationRemoteMediaCacheFull
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "Kaede remote-media LRU cache is deferring admissions at its hard ceiling" }
+      - alertname: KaedeFederationRemoteMediaCacheFull
+        eval_time: 16m
+        exp_alerts: []
+      - alertname: KaedeFederationReplicaQuotaPaused
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "One or more remote guild replicas are paused by a storage quota" }
+      - alertname: KaedeFederationReplicaQuotaPaused
+        eval_time: 7m
+        exp_alerts: []
+      - alertname: KaedeFederationReplicaCapacity
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: KaedeFederationReplicaCapacity
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "Remote guild replicas exceed 80% of the aggregate budget" }
+      - alertname: KaedeFederationReplicaCapacity
+        eval_time: 17m
+        exp_alerts: []

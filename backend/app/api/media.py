@@ -2695,7 +2695,8 @@ async def cache_remote_media(
         reservation_bytes = received if needs_new_object else 0
         if referenced_bytes + orphan_bytes + reservation_bytes > settings.media_remote_cache_bytes:
             await increment_metric(redis, "federation_remote_media_cache_quota_rejections")
-            await enqueue_best_effort(media_cache_gc)
+            if reservation_bytes <= settings.media_remote_cache_bytes:
+                await enqueue_best_effort(media_cache_gc, required_bytes=reservation_bytes)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail={"code": "REMOTE_MEDIA_CACHE_FULL", "retry_after_ms": 1_000},

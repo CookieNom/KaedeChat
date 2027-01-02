@@ -3717,12 +3717,14 @@ async def media_orphan_gc() -> int:
 
 @broker.task(task_name="media.cache_gc", schedule=[{"cron": "*/5 * * * *"}])
 @observed_job("media.cache_gc")
-async def media_cache_gc() -> int:
+async def media_cache_gc(*, required_bytes: int = 0) -> int:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
     try:
         async with sessionmaker() as session:
-            return await enforce_remote_cache_limit(session, settings)
+            return await enforce_remote_cache_limit(
+                session, settings, required_bytes=required_bytes
+            )
     finally:
         await engine.dispose()
 

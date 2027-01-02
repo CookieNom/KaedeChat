@@ -819,7 +819,9 @@ async def sweep_staging_objects(
     return removed
 
 
-async def enforce_remote_cache_limit(session: AsyncSession, settings: Settings) -> int:
+async def enforce_remote_cache_limit(
+    session: AsyncSession, settings: Settings, *, required_bytes: int = 0
+) -> int:
     storage = S3Storage(settings)
     await drain_remote_media_orphans(session, settings, storage=storage)
     await session.scalar(
@@ -861,14 +863,14 @@ async def enforce_remote_cache_limit(session: AsyncSession, settings: Settings) 
         or 0
     )
     total_after_expiry = total + orphan_total - sum(item.size for item in rows)
-    # Admission never permits the cache to cross the hard ceiling. Evict to a
-    # low-water mark so a cache already at the ceiling actually makes room for
-    # the request that scheduled this sweep instead of waiting for TTL expiry.
-    low_water_bytes = (
-        0
-        if await cache_pressure(settings, eviction=True)
-        else settings.media_remote_cache_bytes * 9 // 10
-    )
+    # A rejected download may need more than the routine 10% headroom.
+    # Only make extra room if it can fit alongside outstanding reservations.
+    budget = settings.media_remote_cache_bytes
+    if not 0 < required_bytes <= budget - orphan_total:
+        required_bytes = 0
+    admission_limit = budget - required_bytes
+    pressure = await cache_pressure(settings, eviction=True)
+    low_water_bytes = 0 if pressure else min(budget * 9 // 10, admission_limit)
     if total_after_expiry > low_water_bytes:
         overflow = list(
             await session.scalars(
@@ -887,6 +889,10 @@ async def enforce_remote_cache_limit(session: AsyncSession, settings: Settings) 
         )
         for item in overflow:
             if total_after_expiry <= low_water_bytes:
+                break
+            # A successful fill queues a routine sweep too. Keep a lone large
+            # object usable until another download or storage pressure needs space.
+            if not pressure and total_after_expiry == item.size <= admission_limit:
                 break
             rows.append(item)
             total_after_expiry -= item.size
