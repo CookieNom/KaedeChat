@@ -584,6 +584,7 @@ final class MobileState {
     this.e2eeReady = false,
     this.offline = false,
     this.error,
+    this.canRetryRestore = false,
   });
 
   final SessionPhase phase;
@@ -640,6 +641,7 @@ final class MobileState {
   final bool e2eeReady;
   final bool offline;
   final String? error;
+  final bool canRetryRestore;
 
   KaedeGuild? get activeGuild {
     for (final guild in guilds) {
@@ -865,6 +867,7 @@ final class MobileState {
         e2eeReady: e2eeReady ?? this.e2eeReady,
         offline: offline ?? this.offline,
         error: clearError ? null : error ?? this.error,
+        canRetryRestore: canRetryRestore && !clearError && error == null,
       );
 }
 
@@ -2154,6 +2157,14 @@ final class MobileController extends StateNotifier<MobileState> {
     }
   }
 
+  static const _expiryMessage = 'Your session expired. Sign in again.';
+
+  Future<void> retryRestore() async {
+    if (!state.canRetryRestore || state.phase != SessionPhase.signedOut) return;
+    state = const MobileState();
+    await restore();
+  }
+
   Future<void> restore() async {
     final authenticationGeneration = ++_authenticationGeneration;
     try {
@@ -2167,7 +2178,10 @@ final class MobileController extends StateNotifier<MobileState> {
           // Retry stale native state removal at the next signed-out launch.
         }
         if (authenticationGeneration != _authenticationGeneration) return;
-        state = state.copyWith(phase: SessionPhase.signedOut);
+        state = MobileState(
+          phase: SessionPhase.signedOut,
+          error: api.restoredExpired ? _expiryMessage : null,
+        );
         return;
       }
       try {
@@ -2196,15 +2210,17 @@ final class MobileController extends StateNotifier<MobileState> {
         );
         return;
       }
-      if (error is KaedeException && error.status == 401) {
-        _pushSessionClosing = true;
-        await _clearPushRegistration();
-        final accountRef = state.user?.ref.wire ?? tokens?.userRef?.wire;
-        await _discardAccountEncryption(accountRef);
-        await api.clearTokens();
-      }
-      state =
-          MobileState(phase: SessionPhase.signedOut, error: _message(error));
+      // Only the API client's confirmed expiry event may tear down a login.
+      // A protected request can still return 401 after a successful refresh.
+      if (authenticationGeneration != _authenticationGeneration) return;
+      state = MobileState(
+        phase: SessionPhase.signedOut,
+        canRetryRestore: true,
+        error: error is SessionReadException
+            ? 'Could not read your saved login. Try again or sign in again.'
+            : userFacingError(error,
+                summary: 'Could not restore your session.'),
+      );
     }
   }
 
@@ -2298,6 +2314,13 @@ final class MobileController extends StateNotifier<MobileState> {
   }
 
   Future<void> _loadSession(SessionTokens tokens) async {
+    // The very first /users/@me request can trigger a refresh. Keep the
+    // account reference for teardown because the client clears tokens first.
+    final loadingAccountRef = tokens.userRef?.wire;
+    unawaited(_sessionExpiredSubscription?.cancel());
+    _sessionExpiredSubscription = api.sessionExpired.listen((_) {
+      if (!api.signedIn) unawaited(_expireSession(loadingAccountRef));
+    });
     _pushSessionClosing = false;
     final generation = ++_sessionLoadGeneration;
     _messageRequestGenerations.clear();
@@ -2523,11 +2546,6 @@ final class MobileController extends StateNotifier<MobileState> {
       // reconnects independently.
     }
     if (!_sessionReadyIsCurrent(accountKey, generation)) return;
-    await _sessionExpiredSubscription?.cancel();
-    if (!_sessionReadyIsCurrent(accountKey, generation)) return;
-    _sessionExpiredSubscription = api.sessionExpired.listen(
-      (_) => unawaited(_expireSession()),
-    );
     await _pushTokenSubscription?.cancel();
     if (!_sessionReadyIsCurrent(accountKey, generation)) return;
     await _voipTokenSubscription?.cancel();
@@ -9133,11 +9151,11 @@ final class MobileController extends StateNotifier<MobileState> {
     }
   }
 
-  Future<void> _expireSession() async {
+  Future<void> _expireSession(String? loadingAccountRef) async {
     if (_pushSessionClosing) return;
     _pushSessionClosing = true;
     final accountKey = _activeAccountKey;
-    final accountRef = state.user?.ref.wire ?? api.tokens?.userRef?.wire;
+    final accountRef = state.user?.ref.wire ?? loadingAccountRef;
     _authenticationGeneration += 1;
     _sessionLoadGeneration += 1;
     _messageRequestGenerations.clear();
@@ -9191,8 +9209,7 @@ final class MobileController extends StateNotifier<MobileState> {
       _gatewayHealthSubscription = null;
       await gateway.disconnect();
     } finally {
-      await _finishSignOut(accountKey, accountRef,
-          error: 'Your session expired. Sign in again.');
+      await _finishSignOut(accountKey, accountRef, error: _expiryMessage);
     }
   }
 }

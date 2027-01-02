@@ -167,7 +167,9 @@ fi
             changed, _ = selector.select_releases(root, [], "v1.0.0")
             self.assertTrue(all(changed.values()))
 
+            self.assertEqual(selector.branch_clients(root, ""), set(selector.CLIENTS))
             commit("frontend/app.js", "desktop change", "desktop-v1.1.0")
+            self.assertEqual(selector.branch_clients(root, "v1.0.0"), {"desktop"})
             history = [release("v1.0.0"), release("desktop-v1.1.0", ["desktop"])]
             commit("mobile/lib/main.dart", "mobile change", "v1.2.0")
             # Drafts, prereleases, and the current release never advance baselines.
@@ -190,6 +192,16 @@ fi
             git("commit", "-qm", "remove mobile source")
             changed, _ = selector.select_releases(root, history, "v1.3.0")
             self.assertEqual(changed, {"desktop": False, "android": True, "ios": True})
+
+            self.assertEqual(selector.branch_clients(root, "v1.3.0"), {"android", "ios"})
+            commit("backend/app/main.py", "backend", "backend-only")
+            commit(".github/scripts/check.py", "ci", "ci-only")
+            commit(".github/workflows/ci.yml", "workflow", "workflow-only")
+            self.assertEqual(selector.branch_clients(root, "HEAD~3"), set())
+            commit("mobile/android/build.gradle", "android", "android-only")
+            self.assertEqual(selector.branch_clients(root, "backend-only"), {"android"})
+            commit("desktop/Cargo.lock", "shared", "shared")
+            self.assertEqual(selector.branch_clients(root, "HEAD~1"), set(selector.CLIENTS))
 
             # A published release on a different branch is not a valid baseline.
             git("checkout", "-qb", "other", "v1.0.0")

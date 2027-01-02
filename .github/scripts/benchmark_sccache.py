@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -22,7 +23,7 @@ def install(directory):
     stem = f"sccache-{VERSION}-x86_64-{target}"
     archive = directory / "sccache.tar.gz"
     subprocess.run(["curl", "-fsSL", "--retry", "4", "-o", archive,
-                    f"https://github.com/mozilla/sccache/releases/download/{VERSION}/{stem}.tar.gz"], check=True)
+                    f"https://github.com/mozilla/sccache/releases/download/{VERSION}/{stem}.tar.gz"], check=True, timeout=60)
     with archive.open("rb") as source:
         if hashlib.file_digest(source, "sha256").hexdigest() != sha:
             raise SystemExit("sccache checksum mismatch")
@@ -66,6 +67,15 @@ def benchmark(directory, summary):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--setup"]:
+        tool = install(Path(os.environ["RUNNER_TEMP"]))
+        subprocess.run([tool, "--start-server"], check=True, timeout=30)
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+            print(f"RUSTC_WRAPPER={tool}", file=output)
+            for key in ("SCCACHE_DIR", "SCCACHE_CACHE_SIZE"):
+                print(f"{key}={os.environ[key]}", file=output)
+        sys.exit(0)
+
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as work:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
             benchmark(Path(work), output)

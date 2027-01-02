@@ -7,13 +7,18 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kaede_mobile/src/api/api_client.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
+import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
 import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
+import 'package:kaede_mobile/src/gateway/gateway_client.dart';
+import 'package:kaede_mobile/src/platform/push_service.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'local_database_test.dart' show seededDatabase;
 
 final class _StorageClient extends Mock implements HttpClient {}
 
@@ -340,6 +345,102 @@ void main() {
       expect(await request, isEmpty);
       expect(requests, 2);
       expect(refreshes, 1);
+    });
+
+    Future<MobileController> startup(_JsonAdapter refresh) async {
+      SharedPreferences.setMockInitialValues({});
+      final api = KaedeApiClient(
+        vault: vault,
+        httpClient: Dio()..httpClientAdapter = _JsonAdapter('{}', status: 401),
+        refreshClient: refreshClient(refresh),
+      );
+      final gateway = GatewayClient(
+          tokens: (_) async => null,
+          socketConnector: (_) => throw UnimplementedError());
+      final database = await seededDatabase();
+      final controller = MobileController(KaedeRepository(api), api, gateway,
+          database, PushService.test(firebaseReady: false));
+      addTearDown(() async {
+        controller.dispose();
+        await controller.pendingCacheWrites;
+        await gateway.close();
+        await database.close();
+      });
+      return controller;
+    }
+
+    test('unreadable login survives restore and can be retried', () async {
+      const key = 'kaede.active-session.v1';
+      FlutterSecureStorage.setMockInitialValues({key: '{broken'});
+      await vault.writePushOptIn(true);
+      final controller = await startup(_JsonAdapter('{}'));
+      await controller.restore();
+      expect(controller.currentState.canRetryRestore, isTrue);
+      expect(await vault.storage.read(key: key), '{broken');
+      expect(await vault.readPushOptIn(), isTrue);
+      await vault.write(original);
+      SharedPreferences.setMockInitialValues({'biometric_lock': true});
+      await controller.retryRestore();
+      expect(controller.currentState.phase, SessionPhase.locked);
+    });
+
+    for (final status in [0, 401, 429, 503]) {
+      test('startup preserves login on unconfirmed refresh failure ($status)',
+          () async {
+        await vault.write(original);
+        await vault.writePushOptIn(true);
+        final refresh = _JsonAdapter('{}',
+            status: status,
+            respond: status == 0
+                ? (request) async => throw DioException(
+                      requestOptions: request,
+                      type: DioExceptionType.receiveTimeout,
+                    )
+                : null);
+        final controller = await startup(refresh);
+        await controller.restore();
+        expect(refresh.request?.uri.path, '/api/v1/auth/refresh');
+        expect(controller.currentState.canRetryRestore, isTrue);
+        expect((await vault.read())?.refreshToken, original.refreshToken);
+        expect(await vault.readPushOptIn(), isTrue);
+        await expectLater(
+            controller.api.getJson('/api/v1/users/@me'),
+            throwsA(isA<KaedeException>()
+                .having((e) => e.status, 'status', status)));
+      });
+    }
+
+    test('a second profile 401 keeps the successfully rotated login', () async {
+      await vault.write(original);
+      final controller = await startup(_JsonAdapter(
+          '{"access_token":"new-access","refresh_token":"new-refresh"}'));
+      await controller.restore();
+      expect(controller.currentState.canRetryRestore, isTrue);
+      expect((await vault.read())?.refreshToken, 'new-refresh');
+    });
+
+    test('startup expiry survives restart until the next login', () async {
+      await vault.write(original);
+      final controller = await startup(
+          _JsonAdapter('{"code":"INVALID_REFRESH_TOKEN"}', status: 401));
+      final signedOut = Completer<void>();
+      controller.addListener((state) {
+        if (state.phase == SessionPhase.signedOut && !signedOut.isCompleted) {
+          signedOut.complete();
+        }
+      });
+      await controller.restore();
+      await signedOut.future;
+      const message = 'Your session expired. Sign in again.';
+      expect(controller.currentState.error, message);
+      expect(controller.currentState.canRetryRestore, isFalse);
+      final restarted = KaedeApiClient(vault: vault);
+      expect(await restarted.restore(), isNull);
+      expect(restarted.restoredExpired, isTrue);
+      await restarted.useTokens(original);
+      expect((await vault.readSession()).expired, isFalse);
+      await restarted.clearTokens();
+      expect(await vault.readSession(), (tokens: null, expired: false));
     });
 
     for (final status in [400, 401, 503]) {
