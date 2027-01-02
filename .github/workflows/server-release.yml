@@ -20,6 +20,8 @@ jobs:
   guard:
     outputs:
       capacity: ${{ steps.reporter.outputs.capacity }}
+      livekit: ${{ steps.reporter.outputs.livekit }}
+      prometheus: ${{ steps.reporter.outputs.prometheus }}
       history: ${{ steps.reporter.outputs.history }}
       cnpg: ${{ steps.reporter.outputs.cnpg }}
     runs-on: ubuntu-24.04
@@ -37,7 +39,7 @@ jobs:
           bash .github/scripts/install-server-cosign.sh "$RUNNER_TEMP/signing"
           echo "$RUNNER_TEMP/signing" >> "$GITHUB_PATH"
       - id: reporter
-        name: Resolve unchanged capacity image from verified release
+        name: Resolve unchanged helper images from verified release
         env:
           GH_TOKEN: ${{ github.token }}
           SERVER_CNPG_IMAGE_DIGEST: ${{ vars.SERVER_CNPG_IMAGE_DIGEST }}
@@ -121,6 +123,8 @@ jobs:
     needs: [guard, checks]
     env:
       CAPACITY_IMAGE: ${{ needs.guard.outputs.capacity }}
+      LIVEKIT_IMAGE: ${{ needs.guard.outputs.livekit }}
+      PROMETHEUS_IMAGE: ${{ needs.guard.outputs.prometheus }}
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
@@ -141,6 +145,8 @@ jobs:
           backend: ${{ steps.images.outputs.backend }}
           frontend: ${{ steps.images.outputs.frontend }}
           capacity: ${{ steps.images.outputs.capacity }}
+          livekit: ${{ steps.images.outputs.livekit }}
+          prometheus: ${{ steps.images.outputs.prometheus }}
           clamav: ${{ steps.images.outputs.clamav }}
       - uses: ./.github/actions/upload-artifact
         with:
@@ -150,6 +156,8 @@ jobs:
     needs: [guard, images, native]
     env:
       CAPACITY_IMAGE: ${{ needs.guard.outputs.capacity }}
+      LIVEKIT_IMAGE: ${{ needs.guard.outputs.livekit }}
+      PROMETHEUS_IMAGE: ${{ needs.guard.outputs.prometheus }}
     runs-on: ubuntu-24.04
     environment: server-release
     permissions:
@@ -212,7 +220,7 @@ jobs:
           python3 .github/scripts/server-release.py --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA" --assets assets --images images.json "${args[@]}"
           (cd assets && sha256sum -c SHA256SUMS)
           # Sign application indexes only after checking cumulative withdrawals.
-          for role in frontend backend capacity clamav; do
+          for role in frontend backend capacity clamav livekit prometheus; do
             pin=$(jq -er --arg role "$role" '.images[$role]' assets/release.json)
             cosign sign --yes "$pin"
             cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
@@ -236,7 +244,7 @@ jobs:
               docker pull --platform "linux/$arch" "$pin"
             done
             case "$role" in
-              backend|frontend|capacity|clamav)
+              backend|frontend|capacity|clamav|livekit|prometheus)
                 cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null ;;
             esac
           done < image-pins
@@ -265,6 +273,18 @@ jobs:
         with:
           subject-name: ghcr.io/cookienom/kaedechat/capacity
           subject-digest: ${{ steps.assemble.outputs.capacity }}
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        if: needs.guard.outputs.livekit == ''
+        with:
+          subject-name: ghcr.io/cookienom/kaedechat/livekit
+          subject-digest: ${{ steps.assemble.outputs.livekit }}
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        if: needs.guard.outputs.prometheus == ''
+        with:
+          subject-name: ghcr.io/cookienom/kaedechat/prometheus
+          subject-digest: ${{ steps.assemble.outputs.prometheus }}
           push-to-registry: true
       - name: Publish without moving the desktop updater
         env:

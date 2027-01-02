@@ -141,14 +141,15 @@ def verify_layout(layout, arch):
 def verify_application(repo, digest, amd64, arm64):
     """Sign only the scanned platform manifests and their BuildKit attestations."""
     merged = build_manifest(repo, digest)["manifests"]
-    reuse = repo.endswith("/capacity") and os.getenv("CAPACITY_IMAGE") == f"{repo}@{digest}"
+    role = repo.rsplit("/", 1)[-1]
+    reuse = role in {"capacity", "livekit", "prometheus"} and os.getenv(f"{role.upper()}_IMAGE") == f"{repo}@{digest}"
     expected = []
     for arch, ref in (("amd64", amd64), ("arm64", arm64)):
         if not ref.startswith(repo + "@"):
             raise ValueError("unexpected scan repository")
         if reuse:
             if ref != f"{repo}@{digest}":
-                raise ValueError("capacity scan differs from approved index")
+                raise ValueError(f"{role} scan differs from approved index")
             entries = merged
         else:
             entries = build_manifest(repo, ref.split("@", 1)[1])["manifests"]
@@ -189,6 +190,11 @@ def stage():
     approvals = policy(
         pins, json.loads((ROOT / "deploy/server-mirrors.json").read_text())
     )
+    # Release builds replace these development pins with signed patched binaries.
+    for role in ("livekit", "prometheus"):
+        if role in approvals:
+            raise ValueError(f"cannot mirror a locally built service: {role}")
+        del pins[role]
     source_map = {}
     for role, ref in pins.items():
         repo, digest = ref.split("@")

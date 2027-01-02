@@ -6,3 +6,22 @@
   For an alert already displayed, remove that specific notification the next time the app runs.
   Verify on a device that suppressed alerts leave no entry and allowed alerts still appear.
   [Apple’s entitlement documentation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.usernotifications.filtering)
+
+## Temporary security fixes
+
+- [ ] **LiveKit 1.14.1**. Retire [the patched build](deploy/vendor-fixes/livekit.Dockerfile)
+  when the [official image](https://github.com/livekit/livekit/releases) fixes
+  [CVE-2026-97050](https://pkg.go.dev/vuln/GO-2026-7038) in voice signaling.
+  The rebuild uses Go 1.27.5, x/net 0.65.0 and OpenTelemetry 1.48.0.
+  Verify room creation, signaling, webhooks and TURN before switching back.
+- [ ] **Prometheus 3.17.0**. Retire [the patched build](deploy/vendor-fixes/prometheus.Dockerfile)
+  when the [official image](https://github.com/prometheus/prometheus/releases)
+  fixes [CVE-2026-97048](https://pkg.go.dev/vuln/GO-2026-7037) and
+  [CVE-2026-97050](https://pkg.go.dev/vuln/GO-2026-7038) in both binaries.
+  The rebuild uses Go 1.27.5, x/net 0.65.0 and OpenTelemetry 1.48.0.
+  Verify scraping, alert rules and the bundled web UI before switching back.
+
+For each removal, scan the upstream digest on Linux AMD64 and ARM64, restore
+the role to the release mirror inventory, and remove its local build, reuse,
+scan and signing steps together. Check the maintenance path for existing
+installations before changing signed image references.

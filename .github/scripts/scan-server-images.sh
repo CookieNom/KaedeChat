@@ -18,8 +18,10 @@ if [[ "$VENDORS" == true ]]; then
     printf 'cnpg-controller\tghcr.io/cloudnative-pg/cloudnative-pg:1.31.0@%s\n' "$SERVER_CNPG_IMAGE_DIGEST" >> images.tsv
   fi
 else
-  [[ "$VENDORS" == false && -n "$BACKEND" && -n "$FRONTEND" && -n "$CAPACITY" && -n "$CLAMAV" ]]
-  printf '%s\t%s\n' backend "$BACKEND" frontend "$FRONTEND" capacity "$CAPACITY" clamav "$CLAMAV" > images.tsv
+  [[ "$VENDORS" == false && -n "$BACKEND" && -n "$FRONTEND" && -n "$CAPACITY" && -n "$CLAMAV" &&
+      -n "$LIVEKIT" && -n "$PROMETHEUS" ]]
+  printf '%s\t%s\n' backend "$BACKEND" frontend "$FRONTEND" capacity "$CAPACITY" clamav "$CLAMAV" \
+    livekit "$LIVEKIT" prometheus "$PROMETHEUS" > images.tsv
 fi
 # Garage ships one static binary without embedded Cargo metadata. These are
 # the sole layer DiffIDs whose /garage matched the vendor's v2.6.0 musl
@@ -91,20 +93,29 @@ while IFS=$'\t' read -r role image; do
   # must also expose their actual runtime, not just a bundled tool like pip.
   runtime=""
   runtime_class=lang-pkgs
+  recipe=""
   if [[ "$VENDORS" == false ]]; then
     case "$role" in
-      backend) runtime=uvicorn ;;
+      backend) runtime=uvicorn; recipe=backend/Dockerfile ;;
       frontend) runtime=nginx; runtime_class=os-pkgs ;;
       capacity) runtime=redis ;;
-      clamav) runtime=clamav-daemon; runtime_class=os-pkgs ;;
+      clamav) runtime=clamav-daemon; runtime_class=os-pkgs; recipe=deploy/clamav/Dockerfile ;;
+      livekit|prometheus) runtime=$role; runtime_class=gobinary ;;
     esac
+    if [[ -n "$recipe" ]]; then
+      recipe=$(sha256sum < "$(dirname "$0")/../../$recipe" | cut -d' ' -f1)
+    fi
   fi
   if ! jq -se --arg arch "$arch" --arg runtime "$runtime" --arg runtime_class "$runtime_class" '
     length == 1 and (.[0] |
       .Metadata.ImageConfig.os == "linux" and .Metadata.ImageConfig.architecture == $arch
       and (.Results | type) == "array"
       and any(.Results[]; (.Packages | type) == "array" and (.Packages | length) > 0)
-      and ($runtime == "" or (
+      and (if $runtime_class == "gobinary" then
+        (if $runtime == "livekit" then ["livekit-server"] else ["bin/prometheus","bin/promtool"] end) as $tools |
+        ($tools - [.Results[] | select(.Type == "gobinary" and
+          any(.Packages[]?; .Name == "stdlib" and (.Version | startswith("v1.")))) | .Target]) == []
+      else $runtime == "" or (
         any(.Results[]; .Class == "os-pkgs" and (.Packages | length) > 0)
         and any(.Results[]; .Class == $runtime_class and any(.Packages[]?; .Name == $runtime))
         and ($runtime != "clamav-daemon" or any(.Results[];
@@ -115,7 +126,7 @@ while IFS=$'\t' read -r role image; do
             (["ffmpeg", "libvips42"] - .) == []) and
           ([.Results[] | select(.Class == "lang-pkgs") | .Packages[]?.Name | ascii_downcase] |
             (["onnxruntime", "pillow", "pyvips", "rembg"] - .) == []))
-      )))' "$report" >/dev/null; then
+      ) end))' "$report" >/dev/null; then
     echo "Missing inventory or incorrect platform for $role on $arch (required package: ${runtime:-any})" >&2
     if [[ "$runtime" == uvicorn ]]; then
       echo "Backend inventory requires ffmpeg and libvips42 OS packages plus onnxruntime, pillow, pyvips and rembg Python packages" >&2
@@ -141,16 +152,23 @@ while IFS=$'\t' read -r role image; do
   # Keep reviewed matches visible. Only the verified supplemental lock can
   # carry KaedeLockSHA256, even if the image contains another Cargo.lock.
   jq -r --slurpfile rules "$exceptions" --arg role "$role" --arg image "$image" \
-    --arg arch "$arch" --argjson vendor "$VENDORS" '
+    --arg arch "$arch" --argjson vendor "$VENDORS" --arg recipe "$recipe" '
     $rules[0][$role] as $rule |
     $rules[0]._temporary as $temp |
     $temp.images[$role] as $pin |
-    ($vendor and $pin.image == $image and now < ($temp.expires | fromdateiso8601)) as $active |
+    $temp.builds[$role] as $build |
+    (now < ($temp.expires | fromdateiso8601)) as $current |
+    ($vendor and $pin.image == $image and $current) as $active |
+    # Application tags vary per build. Only reviewed OS packages from an
+    # unchanged Dockerfile can qualify, never Python, Go or other libraries.
+    ($current and ($vendor | not) and $recipe != "" and $build.dockerfile_sha256 == $recipe
+      and .Metadata.OS.Family == $build.type and .Metadata.OS.Name == $build.release) as $built |
     .Results[]? | . as $result |
-    # Temporary vendor acceptances also expire on score or fix changes.
-    [ $pin.targets[]? | select($active and .type == $result.Type
+    # Both kinds of acceptance expire on score or fix changes.
+    (if $built and .Class == "os-pkgs" and .Type == $build.type then $build.matches
+    else [ $pin.targets[]? | select($active and .type == $result.Type
         and (.target | split("{arch}") | join($arch)) == $result.Target
-        and .lock_sha256 == $result.KaedeLockSHA256) | .matches[] ] as $accepted |
+        and .lock_sha256 == $result.KaedeLockSHA256) | .matches[] ] end) as $accepted |
     (if .Type == "cargo" then "Cargo.lock" else "image" end) as $source |
     .Vulnerabilities[]? |
     ([.CVSS | select(. != null) | to_entries[] | .value | to_entries[] |

@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+roles=(frontend backend capacity clamav livekit prometheus)
+prior_image() {
+  case "$1" in
+    capacity) echo "${CAPACITY_IMAGE:-}" ;;
+    livekit) echo "${LIVEKIT_IMAGE:-}" ;;
+    prometheus) echo "${PROMETHEUS_IMAGE:-}" ;;
+  esac
+}
 case "$1" in
   native|rehearse)
     case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 2 ;; esac
@@ -9,18 +17,22 @@ case "$1" in
     else
       version=0.0.0
     fi
-    for role in frontend backend capacity clamav; do
+    for role in "${roles[@]}"; do
+      prior=$(prior_image "$role")
       build=(docker buildx build --platform "linux/$arch" --target runtime --build-arg "KAEDE_SOFTWARE_VERSION=$version")
       context=$role
       if [[ "$role" == capacity ]]; then
         context=backend
         build=(docker buildx build --platform "linux/$arch" -f backend/Dockerfile.capacity)
+      elif [[ "$role" == livekit || "$role" == prometheus ]]; then
+        context=deploy/vendor-fixes
+        build=(docker buildx build --platform "linux/$arch" -f "$context/$role.Dockerfile")
       elif [[ "$role" == clamav ]]; then
         context=deploy/clamav
         build=(docker buildx build --platform "linux/$arch")
       fi
-      if [[ "$role" == capacity && "$1" == native && -n "${CAPACITY_IMAGE:-}" ]]; then
-        pin=$CAPACITY_IMAGE
+      if [[ "$1" == native && -n "$prior" ]]; then
+        pin=$prior
         docker pull "$pin"
         echo "$pin" > "refs/$role-$arch"
       elif [[ "$1" == native ]]; then
@@ -55,6 +67,19 @@ PYVERIFY
         docker run --rm --network none --read-only "$pin" python -m app.core.capacity --help
       elif [[ "$role" == clamav ]]; then
         bash deploy/tests/scanner.sh "$pin"
+      elif [[ "$role" == livekit || "$role" == prometheus ]]; then
+        # Exercise the shell-free Kubernetes image availability probes.
+        binary=/livekit-server
+        if [[ "$role" == prometheus ]]; then binary=/bin/prometheus; fi
+        docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL \
+          --security-opt no-new-privileges --entrypoint "$binary" "$pin" --version
+        if [[ "$role" == prometheus ]]; then
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=256m \
+            --entrypoint /bin/promtool \
+            -v "$PWD/deploy/observability:/rules/observability:ro" \
+            -v "$PWD/deploy/tests/alerts.test.yml:/rules/tests/alerts.test.yml:ro" \
+            -w /rules/tests "$pin" test rules alerts.test.yml
+        fi
       elif [[ "$role" == backend ]]; then
         docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
           -i "$pin" python - "$version" < .github/scripts/smoke-backend.py
@@ -84,15 +109,16 @@ PYVERIFY
     ;;
   index)
     : > image-pins
-    for role in frontend backend capacity clamav; do
+    for role in "${roles[@]}"; do
+      prior=$(prior_image "$role")
       name="ghcr.io/cookienom/kaedechat/$role"
       amd64=$(cat "refs/$role-amd64")
       arm64=$(cat "refs/$role-arm64")
       for ref in "$amd64" "$arm64"; do
         [[ "${ref%@*}" == "$name" && "${ref##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
       done
-      if [[ "$role" == capacity && -n "${CAPACITY_IMAGE:-}" ]]; then
-        pin=$CAPACITY_IMAGE
+      if [[ -n "$prior" ]]; then
+        pin=$prior
         [[ "$pin" == "$amd64" && "$pin" == "$arm64" ]]
         digest=${pin##*@}
       else

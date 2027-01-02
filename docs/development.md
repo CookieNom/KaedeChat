@@ -220,8 +220,12 @@ CocoaPods, Android native dependencies, SDKs, or container OS packages.
 Server image scans use Trivy and apply the same strict threshold to the
 highest CVSS base score reported across providers and versions. The severity
 label is informational. The scan lists [reviewed matches](../EXCEPTIONS.md)
-separately. Missing inventories, malformed scores, scanner failures and secret
-matches still fail the check independently.
+separately. Missing inventories, malformed scores, scanner failures and
+unreviewed secret matches still fail the check independently. Temporary
+OS package exceptions in backend and scanner builds bind to the Dockerfile
+checksum, distribution, package version, advisory, score and reported fixes.
+Reassess them after any recipe change. Get explicit user approval before
+committing or pushing any new or expanded exceptions.
 
 To ignore a finding, add the package's exact name under its OSV ecosystem in
 [.github/osv-ignored-packages.json](../.github/osv-ignored-packages.json).

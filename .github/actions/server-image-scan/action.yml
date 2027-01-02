@@ -13,6 +13,12 @@ inputs:
   clamav:
     description: Antivirus scanner image
     required: false
+  livekit:
+    description: Patched livekit runtime image
+    required: false
+  prometheus:
+    description: Patched prometheus runtime image
+    required: false
   frontend:
     description: Frontend runtime image
     required: false
@@ -24,6 +30,8 @@ runs:
       env:
         VENDORS: ${{ inputs.vendors }}
         CAPACITY: ${{ inputs.capacity }}
+        LIVEKIT: ${{ inputs.livekit }}
+        PROMETHEUS: ${{ inputs.prometheus }}
         CLAMAV: ${{ inputs.clamav }}
         BACKEND: ${{ inputs.backend }}
         FRONTEND: ${{ inputs.frontend }}

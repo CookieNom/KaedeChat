@@ -72,6 +72,19 @@ class ServerReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server_mirrors.policy(pins, rules)
 
+    @patch.object(server_mirrors, "inspect_index", return_value={})
+    def test_patched_services_are_excluded_from_upstream_staging(self, inspect):
+        pins = json.loads((server.ROOT / "deploy/server-images.json").read_text())
+        with patch.object(server_mirrors, "policy", return_value={}) as approvals, \
+                patch("builtins.print") as output, patch.object(Path, "write_text") as write:
+            server_mirrors.stage()
+            expected = set(pins) - {"livekit", "prometheus"}
+            self.assertEqual({call.args[0] for call in output.call_args_list}, expected)
+            self.assertEqual(set(json.loads(write.call_args.args[0])), expected)
+            approvals.return_value = {"livekit": {}}
+            with self.assertRaisesRegex(ValueError, "cannot mirror"):
+                server_mirrors.stage()
+
     @unittest.skipUnless(os.name == "posix", "image scans run on Linux")
     def test_image_scan_checks_runtime_inventory_and_redacts_secrets(self):
         script = Path(__file__).resolve().with_name("scan-server-images.sh")
@@ -92,14 +105,16 @@ cp fixture.json "$report"
             scanner.chmod(0o700)
 
             def run(results, vendors=True):
-                report = {"Metadata": {"ImageConfig": {"os": "linux", "architecture": "amd64"}},
+                report = {"Metadata": {"ImageConfig": {"os": "linux", "architecture": "amd64"},
+                                       "OS": {"Family": "ubuntu", "Name": "26.04"}},
                           "Results": results}
                 (root / "fixture.json").write_text(json.dumps(report))
                 return subprocess.run(
                     ["bash", str(script), "pins.json", "amd64"], cwd=root,
                     env={**os.environ, "SERVER_CNPG_IMAGE_DIGEST": "",
                          "VENDORS": str(vendors).lower(), "BACKEND": "api",
-                         "FRONTEND": "web", "CAPACITY": "reporter", "CLAMAV": "scanner"},
+                         "FRONTEND": "web", "CAPACITY": "reporter", "CLAMAV": "scanner",
+                         "LIVEKIT": "voice", "PROMETHEUS": "metrics"},
                     text=True, capture_output=True,
                 )
 
@@ -140,6 +155,9 @@ cp fixture.json "$report"
 
             packages = [{"Name": "pip"}, {"Name": "redis"}, {"Name": "nginx"}]
             runtime = {"Class": "lang-pkgs", "Packages": packages}
+            binaries = [{"Class": "lang-pkgs", "Type": "gobinary", "Target": target,
+                         "Packages": [{"Name": "stdlib", "Version": "v1.27.5"}]}
+                        for target in ("livekit-server", "bin/prometheus", "bin/promtool")]
             partial = run([inventory, runtime], vendors=False)
             self.assertNotEqual(partial.returncode, 0)
             self.assertIn("required package: uvicorn", partial.stderr)
@@ -176,19 +194,21 @@ cp fixture.json "$report"
             xml["Version"] = "2.15.2+dfsg-0.1ubuntu0.3"
             finding = {"Severity": "CRITICAL", "VulnerabilityID": "test-finding"}
             runtime["Vulnerabilities"] = [finding]
-            unscored = run([inventory, runtime], vendors=False)
+            incomplete = run([inventory, runtime, *binaries[:-1]], vendors=False)
+            self.assertIn("Missing inventory or incorrect platform for prometheus", incomplete.stderr)
+            unscored = run([inventory, runtime, *binaries], vendors=False)
             self.assertEqual(unscored.returncode, 0, unscored.stderr)
             self.assertIn("unscored", unscored.stdout)
             finding["CVSS"] = {"vendor": {"V3Score": 6.0}}
-            self.assertEqual(run([inventory, runtime], vendors=False).returncode, 0)
+            self.assertEqual(run([inventory, runtime, *binaries], vendors=False).returncode, 0)
             finding["Severity"] = "MEDIUM"
             finding["CVSS"]["nvd"] = {"V2Score": 6.1, "V3Score": 5.5}
-            blocked = run([inventory, runtime], vendors=False)
+            blocked = run([inventory, runtime, *binaries], vendors=False)
             self.assertNotEqual(blocked.returncode, 0)
             self.assertIn("BLOCKING\tMEDIUM\ttest-finding", blocked.stdout)
             for score in (-1, 11, "invalid"):
                 finding["CVSS"] = {"vendor": {"V4Score": score}}
-                invalid = run([inventory, runtime], vendors=False)
+                invalid = run([inventory, runtime, *binaries], vendors=False)
                 self.assertNotEqual(invalid.returncode, 0)
                 self.assertIn("invalid CVSS score", invalid.stderr)
 
@@ -233,8 +253,8 @@ cp fixture.json "$report"
             self.assertNotEqual(run([inventory, gosu]).returncode, 0)
 
             # Exercise expiry independently of the dates in the live exception file.
-            (root / "scripts").mkdir()
-            local = root / "scripts" / script.name
+            local = root / ".github" / "scripts" / script.name
+            local.parent.mkdir(parents=True)
             local.write_bytes(script.read_bytes())
             script = local
             (root / "pins.json").write_text(json.dumps({"postgres": postgres}))
@@ -242,7 +262,7 @@ cp fixture.json "$report"
             target = {"type": "gobinary", "target": "usr/local/bin/gosu", "matches": [match]}
             pin = {"image": postgres, "targets": [target]}
             temporary = {"expires": "2099-01-01T00:00:00Z", "images": {"postgres": pin}}
-            policy = root / "server-image-exceptions.json"
+            policy = root / ".github" / "server-image-exceptions.json"
             policy.write_text(json.dumps({"_temporary": temporary}))
             issue = dict(tls, VulnerabilityID="test-temp", CVSS={"nvd": {"V3Score": 7.5}})
             report = gosu | {"Vulnerabilities": [issue]}
@@ -254,8 +274,29 @@ cp fixture.json "$report"
                 rejected = run([inventory, report | {"Vulnerabilities": [issue | change]}])
                 self.assertIn("BLOCKING", rejected.stdout)
             self.assertIn("BLOCKING", run([inventory, report | {"Target": "other"}]).stdout)
+
+            # The same OS match must still block on every other service, or
+            # after changing the recipe, even when the version stays constant.
+            scanner_recipe = root / "deploy/clamav/Dockerfile"
+            for recipe in (root / "backend/Dockerfile", scanner_recipe):
+                recipe.parent.mkdir(parents=True)
+                recipe.write_bytes(b"FROM test")
+            temporary["builds"] = {"clamav": {
+                "type": "ubuntu", "release": "26.04", "matches": [match],
+                "dockerfile_sha256": hashlib.sha256(scanner_recipe.read_bytes()).hexdigest(),
+            }}
+            policy.write_text(json.dumps({"_temporary": temporary}))
+            os_match = inventory | {"Vulnerabilities": [issue]}
+            fixture = [os_match, {"Class": "lang-pkgs", "Packages": packages}, *binaries]
+            scoped = run(fixture, vendors=False)
+            self.assertEqual(scoped.stdout.count("TEMPORARY"), 1, scoped.stderr)
+            self.assertEqual(scoped.stdout.count("BLOCKING"), 5)
+            scanner_recipe.write_bytes(b"FROM changed")
+            self.assertEqual(run(fixture, vendors=False).stdout.count("BLOCKING"), 6)
+            scanner_recipe.write_bytes(b"FROM test")
             temporary["expires"] = "2000-01-01T00:00:00Z"
             policy.write_text(json.dumps({"_temporary": temporary}))
+            self.assertEqual(run(fixture, vendors=False).stdout.count("BLOCKING"), 6)
             self.assertIn("BLOCKING", run([inventory, report]).stdout)
 
     @patch.object(server_mirrors, "inspect_index")
@@ -437,7 +478,7 @@ cp fixture.json "$report"
                 (assets / name).write_text("{}")
             images = root / "images.json"
             base = json.loads((server.ROOT / "deploy/server-images.json").read_text())
-            for role in ("frontend", "backend", "capacity", "clamav"):
+            for role in ("frontend", "backend", "capacity", "clamav", "livekit", "prometheus"):
                 base[role] = "test/" + role + "@sha256:" + "e" * 64
             images.write_text(json.dumps(base))
             previous = root / "server-v1.2.3/migrations.json"

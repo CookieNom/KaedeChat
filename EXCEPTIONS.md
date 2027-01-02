@@ -3,6 +3,99 @@
 Scores use the linked advisory's CVSS version and can differ from scanner severity.
 Check advisory status and package registries before renewing an exception.
 
+## Temporary application image exceptions · added 2027-01-02
+
+**Recheck ASAP. Expire at 00:00 UTC on 2027-01-09.** Remove each entry
+as soon as the package is fixed or no longer present. Reassess immediately
+if build inputs, trusted callers, media limits, privileges or runtime features
+change. Do not auto-renew. Disputed records and uncertain native code
+paths are risk acceptances, including the four backend GCC advisories.
+
+The [rules](.github/server-image-exceptions.json) under `_temporary.builds`
+apply only to Linux AMD64 and ARM64 builds of the named service. They require
+the Dockerfile SHA-256, distribution and release, OS package and version,
+advisory ID, maximum score and reported fix list. Changed recipes or findings
+require another review. Secrets and language dependencies remain checked.
+
+The backend uses Debian 13 security packages. Trivy classifies the custom
+FFmpeg package using Debian's 7.1 stream. Its advisory links below point
+to the upstream fixes. The [media checks](.github/scripts/smoke-backend.py)
+verify disabled components. The scanner uses Ubuntu 26.04 packages.
+Check [Debian](https://security-tracker.debian.org/tracker/) and
+[Ubuntu](https://ubuntu.com/security/cves) for compatible updates.
+
+### backend · Debian 13.8
+
+| Advisory | CVSS | Package and version | Kaede impact |
+|---|---|---|---|
+| [CVE-2005-2541](https://security-tracker.debian.org/tracker/CVE-2005-2541) | 10.0 v2.0 | `tar` `1.35+dfsg-3.1` | The tar utility is present. The worker runs as UID 10001 and does not extract user-provided tar archives with set-ID preservation. Verify privileged administrative jobs separately. |
+| [CVE-2018-20796](https://security-tracker.debian.org/tracker/CVE-2018-20796) | 7.5 v3.0 | `libc-bin`, `libc6` `2.41-12+deb13u6` | The app uses Python regex and RE2. No direct POSIX regcomp use on input patterns was found. Native media dependencies still need consideration. |
+| [CVE-2019-1010022](https://security-tracker.debian.org/tracker/CVE-2019-1010022) | 9.8 v3.0 | `libc-bin`, `libc6` `2.41-12+deb13u6` | Disputed. Requires a separate stack overflow in the process. Native media libraries remain a risk. Reassess with new glibc or memory safety evidence. |
+| [CVE-2019-1010023](https://security-tracker.debian.org/tracker/CVE-2019-1010023) | 8.8 v3.0 | `libc-bin`, `libc6` `2.41-12+deb13u6` | The runtime includes ldd, but neither media workers nor setup pass uploaded executables to it. Recheck custom diagnostic scripts. The CVE record is disputed. |
+| [CVE-2019-9192](https://security-tracker.debian.org/tracker/CVE-2019-9192) | 7.5 v3.0 | `libc-bin`, `libc6` `2.41-12+deb13u6` | The app uses Python regex and RE2. No direct POSIX regcomp use on input patterns was found. Native media dependencies still need consideration. The CVE record is disputed. |
+| [CVE-2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720) | 7.8 v3.1 | `libncursesw6`, `libtinfo6`, `ncurses-base`, `ncurses-bin` `6.5+20250216-2` | infocmp is installed. No worker or CLI analyzes uploaded terminfo files or runs this tool. |
+| [CVE-2025-70873](https://security-tracker.debian.org/tracker/CVE-2025-70873) | 7.5 v3.1 | `libsqlite3-0` `3.46.1-7+deb13u2` | Production uses PostgreSQL. The backend does not accept user SQLite files, changesets, extension modules or SQLite queries. Recheck before adding an embedded data path. |
+| [CVE-2026-102010](https://security-tracker.debian.org/tracker/CVE-2026-102010) | 7.0 v3.1 | `gcc-14-base`, `libatomic1`, `libgcc-s1`, `libgomp1`, `libstdc++6` `14.2.0-19` | No Kaede API exposes the libstdc++ binary heap erase_if operation. Native wheels may inline affected code. Require a fixed toolchain or vendor confirmation before renewal. |
+| [CVE-2026-107696](https://github.com/FFmpeg/FFmpeg/commit/f5d4fd186c68913240c4f6e9cda98443e1518b34) | 7.1 v4.0 | `ffmpeg` `7:9.1-0kaede2` | Fixed in upstream 9.1. Kaede also disables networking and the RTSP demuxer. Smoke tests require file and pipe as the only protocols. |
+| [CVE-2026-113351](https://security-tracker.debian.org/tracker/CVE-2026-113351), [CVE-2026-117610](https://security-tracker.debian.org/tracker/CVE-2026-117610) | 8.2 v4.0 | `libexpat1` `2.9.0-1~deb13u1` | S3 version listings use a fresh parser on a single bounded UTF-8 buffer with DTDs, entities and NULs rejected. Pillow XMP parsing is unused. The libvips 8.19 XML reader takes a native image file descriptor, while Kaede loads accepted images from memory. |
+| [CVE-2026-114690](https://security-tracker.debian.org/tracker/CVE-2026-114690) | 6.2 v3.1 | `gcc-14-base`, `libatomic1`, `libgcc-s1`, `libgomp1`, `libstdc++6` `14.2.0-19` | No Kaede build flag enables the GNU parallel search algorithm. OpenMP availability alone does not establish use. Native wheels may inline affected code. Require a fixed toolchain or vendor confirmation before renewal. |
+| [CVE-2026-115455](https://security-tracker.debian.org/tracker/CVE-2026-115455) | 6.5 v3.1 | `gcc-14-base`, `libatomic1`, `libgcc-s1`, `libgomp1`, `libstdc++6` `14.2.0-19` | Uploads use binary media decoders. No direct extraction of wide streams into std::bitset found. Native wheels may inline affected code. Require a fixed toolchain or vendor confirmation before renewal. |
+| [CVE-2026-115506](https://security-tracker.debian.org/tracker/CVE-2026-115506) | 8.7 v4.0 | `libexpat1` `2.9.0-1~deb13u1` | S3 version listings use a fresh parser on a single bounded UTF-8 buffer with DTDs, entities and NULs rejected. Pillow XMP parsing is unused. The libvips 8.19 XML reader takes a native image file descriptor, while Kaede loads accepted images from memory. |
+| [CVE-2026-118370](https://security-tracker.debian.org/tracker/CVE-2026-118370) | 8.2 v4.0 | `libexpat1` `2.9.0-1~deb13u1` | An attribute list of the required size exceeds the 2 MiB UTF-8 S3 response limit. Media conversion uses image buffers, not native VIPS XML metadata files. |
+| [CVE-2026-119371](https://security-tracker.debian.org/tracker/CVE-2026-119371), [CVE-2026-119372](https://security-tracker.debian.org/tracker/CVE-2026-119372), [CVE-2026-119375](https://security-tracker.debian.org/tracker/CVE-2026-119375), [CVE-2026-119376](https://security-tracker.debian.org/tracker/CVE-2026-119376), [CVE-2026-119378](https://security-tracker.debian.org/tracker/CVE-2026-119378), [CVE-2026-119591](https://security-tracker.debian.org/tracker/CVE-2026-119591), [CVE-2026-156327](https://security-tracker.debian.org/tracker/CVE-2026-156327), [CVE-2026-156328](https://security-tracker.debian.org/tracker/CVE-2026-156328), [CVE-2026-156329](https://security-tracker.debian.org/tracker/CVE-2026-156329), [CVE-2026-156334](https://security-tracker.debian.org/tracker/CVE-2026-156334) | 6.8 v4.0 | `libsqlite3-0` `3.46.1-7+deb13u2` | Production uses PostgreSQL. The backend does not accept user SQLite files, changesets, extension modules or SQLite queries. Recheck before adding an embedded data path. |
+| [CVE-2026-119373](https://security-tracker.debian.org/tracker/CVE-2026-119373), [CVE-2026-119374](https://security-tracker.debian.org/tracker/CVE-2026-119374), [CVE-2026-119379](https://security-tracker.debian.org/tracker/CVE-2026-119379), [CVE-2026-119586](https://security-tracker.debian.org/tracker/CVE-2026-119586), [CVE-2026-154739](https://security-tracker.debian.org/tracker/CVE-2026-154739), [CVE-2026-154740](https://security-tracker.debian.org/tracker/CVE-2026-154740) | 8.5 v4.0 | `libsqlite3-0` `3.46.1-7+deb13u2` | Production uses PostgreSQL. The backend does not accept user SQLite files, changesets, extension modules or SQLite queries. Recheck before adding an embedded data path. |
+| [CVE-2026-125208](https://github.com/FFmpeg/FFmpeg/commit/b8f159858e2fd29dae4fa34d9e713bbf9bbf190e) | 7.3 v4.0 | `ffmpeg` `7:9.1-0kaede2` | The affected V4L2 buffer copy requires hardware memory-to-memory codecs. Kaede disables v4l2-m2m explicitly, and the runtime check rejects those codecs. |
+| [CVE-2026-125224](https://github.com/FFmpeg/FFmpeg/commit/090411a41b2afd50bddbb9dc460c7f5bdbc5c213) | 6.8 v4.0 | `ffmpeg` `7:9.1-0kaede2` | Fixed in upstream 9.1. Audio and soundboard probes can read Vorbis. The signed source sets extradata_parsed before validation, preventing per-packet retries. Debian still tracks 7.1.6. |
+| [CVE-2026-135715](https://github.com/FFmpeg/FFmpeg/commit/6fdfafa31a535c5a6b50712ee85f59c0a7a02bd4) | 6.8 v4.0 | `ffmpeg` `7:9.1-0kaede2` | Fixed in upstream 9.1. The AVIF muxer now validates the pixel format. Kaede selects MP4 for playback and WebP for previews. |
+| [CVE-2026-135733](https://github.com/FFmpeg/FFmpeg/commit/d3f2940e0eac5288c040f5b04e264692b6c61cd4) | 6.5 v3.1 | `ffmpeg` `7:9.1-0kaede2` | Neither zmq nor azmq can bind a command socket. Both filters are explicitly excluded and checked at runtime. |
+| [CVE-2026-137898](https://security-tracker.debian.org/tracker/CVE-2026-137898) | 7.3 v3.1 | `libpam-modules`, `libpam-modules-bin`, `libpam-runtime`, `libpam0g` `1.7.0-5` | PAM libraries are present, but Kaede authenticates in application code and the container has no login service. Confirm no privileged shell entrypoints are added. |
+| [CVE-2026-137992](https://security-tracker.debian.org/tracker/CVE-2026-137992) | 7.5 v3.1 | `libexpat1` `2.9.0-1~deb13u1` | S3 version listings use a fresh parser on a single bounded UTF-8 buffer with DTDs, entities and NULs rejected. Pillow XMP parsing is unused. The libvips 8.19 XML reader takes a native image file descriptor, while Kaede loads accepted images from memory. |
+| [CVE-2026-139844](https://security-tracker.debian.org/tracker/CVE-2026-139844) | 6.2 v3.1 | `libglib2.0-0t64` `2.84.4-3~deb13u5` | libvips brings in GLib. No D-Bus address, host bus mount, or GDBus service is configured for image conversion. Recheck if adding desktop integration. |
+| [CVE-2026-140063](https://security-tracker.debian.org/tracker/CVE-2026-140063), [CVE-2026-140124](https://security-tracker.debian.org/tracker/CVE-2026-140124) | 6.5 v3.1 | `libglib2.0-0t64` `2.84.4-3~deb13u5` | libvips brings in GLib. No D-Bus address, host bus mount, or GDBus service is configured for image conversion. Recheck if adding desktop integration. |
+| [CVE-2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838) | 7.4 v3.1 | `libc-bin`, `libc6` `2.41-12+deb13u6` | The image runs in C.UTF-8. Kaede does not select yi_US, CP1255 or CP1258 locales. Reassess locale overrides. |
+| [CVE-2026-148716](https://security-tracker.debian.org/tracker/CVE-2026-148716) | 6.5 v3.1 | `libc-bin`, `libc6` `2.41-12+deb13u6` | The resolver requires no-aaaa plus a malformed DNS response. Kaede does not set RES_OPTIONS or no-aaaa. Review host and cluster DNS overrides. |
+| [CVE-2026-151019](https://github.com/FFmpeg/FFmpeg/commit/05ce3a9da55f606f00abe9efe8a589513870e4c6) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | Both drawgraph and adrawgraph are compiled out. The backend never plots audio or video metadata graphs. |
+| [CVE-2026-151021](https://github.com/FFmpeg/FFmpeg/commit/a577ebf55e5dd468c235695922cfee8cfc52e495) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The v360 filter is compiled out. Video playback and posters do not apply stereo remapping. |
+| [CVE-2026-151025](https://github.com/FFmpeg/FFmpeg/commit/de6211144603d4c08c01e0e7d792be6dfa62e93f) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The stereo3d filter is compiled out. Kaede only scales and tone maps video for playback. |
+| [CVE-2026-151029](https://github.com/FFmpeg/FFmpeg/commit/755c82c504e32687968fb4105ee421e6e40adc87) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The showfreqs filter is compiled out. The backend does not draw frequency plots from audio channels. |
+| [CVE-2026-151034](https://github.com/FFmpeg/FFmpeg/commit/57a107985b6d76092a9aee5ec6585e22844ff7d6) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The showvolume filter is compiled out. The backend does not draw audio volume labels. |
+| [CVE-2026-151036](https://github.com/FFmpeg/FFmpeg/commit/5f98a8ba3cb427bfa8bc721dc15659cdb0ab4305) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The waveform filter is compiled out. Kaede does not render graticule labels. |
+| [CVE-2026-151040](https://github.com/FFmpeg/FFmpeg/commit/139484ae0098d5919be380191beaa75c511c5571) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The headphone filter is compiled out. Kaede uses AAC stereo output without HRIR processing. |
+| [CVE-2026-151041](https://github.com/FFmpeg/FFmpeg/commit/70ff007fe1ec7526c099830304f638926af501bc) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The dctdnoiz filter is compiled out. The backend does not use block denoising on narrow frames. |
+| [CVE-2026-151042](https://github.com/FFmpeg/FFmpeg/commit/8bebb7767c5f3b7d7ff0b80979550a876c7f42b6) | 7.0 v3.1 | `ffmpeg` `7:9.1-0kaede2` | The dctdnoiz filter is compiled out. The video pipeline does not use its border-copy path. |
+| [CVE-2026-156332](https://security-tracker.debian.org/tracker/CVE-2026-156332), [CVE-2026-156335](https://security-tracker.debian.org/tracker/CVE-2026-156335) | 6.9 v4.0 | `libsqlite3-0` `3.46.1-7+deb13u2` | Production uses PostgreSQL. The backend does not accept user SQLite files, changesets, extension modules or SQLite queries. Recheck before adding an embedded data path. |
+| [CVE-2026-159450](https://security-tracker.debian.org/tracker/CVE-2026-159450), [CVE-2026-159456](https://security-tracker.debian.org/tracker/CVE-2026-159456), [CVE-2026-159457](https://security-tracker.debian.org/tracker/CVE-2026-159457), [CVE-2026-159458](https://security-tracker.debian.org/tracker/CVE-2026-159458), [CVE-2026-159459](https://security-tracker.debian.org/tracker/CVE-2026-159459) | 6.1 v3.1 | `libsqlite3-0` `3.46.1-7+deb13u2` | Production uses PostgreSQL. The backend does not accept user SQLite files, changesets, extension modules or SQLite queries. Recheck before adding an embedded data path. |
+| [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) | 7.8 v3.1 | `libsqlite3-0` `3.46.1-7+deb13u2` | Production uses PostgreSQL. The backend does not accept user SQLite files, changesets, extension modules or SQLite queries. Recheck before adding an embedded data path. |
+| [CVE-2026-16742](https://security-tracker.debian.org/tracker/CVE-2026-16742) | 8.8 v3.1 | `libsystemd0`, `libudev1` `257.13-1~deb13u1` | The scanner matched systemd libraries. The image contains no systemd-homed daemon or homed-managed user login. |
+| [CVE-2026-30999](https://github.com/FFmpeg/FFmpeg/commit/144af8f81abc1385631b4e1f4672cd415a9c6e05) | 7.5 v3.1 | `ffmpeg` `7:9.1-0kaede2` | Upstream already frees the CLI buffer in 9.1. Debian lists the fix in 8.1.2-1. Kaede ships ffmpeg and ffprobe only, excluding the affected zmqsend utility. |
+| [CVE-2026-54369](https://security-tracker.debian.org/tracker/CVE-2026-54369) | 7.1 v3.1 | `libacl1` `2.3.2-2+b1` | The runtime user is unprivileged and Kaede does not manage ACLs. Retain for administrative or restore jobs with different mounts or privilege levels. |
+| [CVE-2026-54370](https://security-tracker.debian.org/tracker/CVE-2026-54370) | 6.3 v3.1 | `libacl1` `2.3.2-2+b1` | getfacl, setfacl, getfattr and setfattr are absent from the application runtime inspected on AMD64. Check architecture parity before waiving. |
+| [CVE-2026-54371](https://security-tracker.debian.org/tracker/CVE-2026-54371) | 6.3 v3.1 | `libattr1` `1:2.5.2-3` | getfacl, setfacl, getfattr and setfattr are absent from the application runtime inspected on AMD64. Check architecture parity before waiving. |
+| [CVE-2026-56391](https://security-tracker.debian.org/tracker/CVE-2026-56391), [CVE-2026-56392](https://security-tracker.debian.org/tracker/CVE-2026-56392) | 6.1 v3.1 | `coreutils` `9.7-3` | The application launches media tools with explicit argument vectors. It never supplies user data or options to uniq or unexpand. |
+| [CVE-2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642), [CVE-2026-78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | 7.8 v3.1 | `bsdutils` `1:2.41.5-0+deb13u1` | The Dockerfile purges mount. The orchestrator supplies volumes and the runtime user cannot perform privileged mounts. |
+| [CVE-2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642), [CVE-2026-78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | 7.8 v3.1 | `libblkid1`, `liblastlog2-2`, `libmount1`, `libsmartcols1`, `libuuid1`, `util-linux` `2.41.5-0+deb13u1` | The Dockerfile purges mount. The orchestrator supplies volumes and the runtime user cannot perform privileged mounts. |
+| [CVE-2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642), [CVE-2026-78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | 7.8 v3.1 | `login` `1:4.16.0-2+really2.41.5-0+deb13u1` | The Dockerfile purges mount. The orchestrator supplies volumes and the runtime user cannot perform privileged mounts. |
+| [CVE-2026-78408](https://security-tracker.debian.org/tracker/CVE-2026-78408) | 7.9 v3.1 | `bsdutils` `1:2.41.5-0+deb13u1` | nsenter is present, but the worker runs as UID 10001 and has no namespace administration task. Review privileged diagnostics or host namespace overrides. |
+| [CVE-2026-78408](https://security-tracker.debian.org/tracker/CVE-2026-78408) | 7.9 v3.1 | `libblkid1`, `liblastlog2-2`, `libmount1`, `libsmartcols1`, `libuuid1`, `util-linux` `2.41.5-0+deb13u1` | nsenter is present, but the worker runs as UID 10001 and has no namespace administration task. Review privileged diagnostics or host namespace overrides. |
+| [CVE-2026-78408](https://security-tracker.debian.org/tracker/CVE-2026-78408) | 7.9 v3.1 | `login` `1:4.16.0-2+really2.41.5-0+deb13u1` | nsenter is present, but the worker runs as UID 10001 and has no namespace administration task. Review privileged diagnostics or host namespace overrides. |
+| [CVE-2026-78409](https://security-tracker.debian.org/tracker/CVE-2026-78409) | 7.0 v3.1 | `bsdutils` `1:2.41.5-0+deb13u1` | The Dockerfile purges mount. The orchestrator supplies volumes and the runtime user cannot perform privileged mounts. |
+| [CVE-2026-78409](https://security-tracker.debian.org/tracker/CVE-2026-78409) | 7.0 v3.1 | `libblkid1`, `liblastlog2-2`, `libmount1`, `libsmartcols1`, `libuuid1`, `util-linux` `2.41.5-0+deb13u1` | The Dockerfile purges mount. The orchestrator supplies volumes and the runtime user cannot perform privileged mounts. |
+| [CVE-2026-78409](https://security-tracker.debian.org/tracker/CVE-2026-78409) | 7.0 v3.1 | `login` `1:4.16.0-2+really2.41.5-0+deb13u1` | The Dockerfile purges mount. The orchestrator supplies volumes and the runtime user cannot perform privileged mounts. |
+| [CVE-2026-91094](https://security-tracker.debian.org/tracker/CVE-2026-91094) | 7.1 v3.1 | `dpkg` `1.22.22` | The runtime omits dpkg-source. Build stages use checksum-pinned source archives and do not unpack user Debian source packages. |
+| [CVE-2026-9538](https://security-tracker.debian.org/tracker/CVE-2026-9538) | 7.5 v3.1 | `perl-base` `5.40.1-6+deb13u1` | The installed Perl cannot load Archive::Tar. The backend does not invoke Perl on uploaded archives. |
+| [CVE-2026-95619](https://security-tracker.debian.org/tracker/CVE-2026-95619) | 7.7 v3.1 | `gcc-14-base`, `libatomic1`, `libgcc-s1`, `libgomp1`, `libstdc++6` `14.2.0-19` | No direct request for an aligned allocation near the integer limit found. Native allocations depend on media decoders and dimensions. Native wheels may inline affected code. Require a fixed toolchain or vendor confirmation before renewal. |
+
+### clamav · Ubuntu 26.04
+
+| Advisory | CVSS | Package and version | Kaede impact |
+|---|---|---|---|
+| [CVE-2026-114690](https://ubuntu.com/security/CVE-2026-114690) | 6.2 v3.1 | `gcc-16-base`, `libgcc-s1`, `libstdc++6` `16-20260322-1ubuntu1.1` | Ubuntu builds ClamAV 1.5.5 with the bytecode interpreter. Neither platform links OpenMP or libstdc++ in the scanner or updater. No parallel search mode is enabled. Recheck compiler or runtime changes. |
+| [CVE-2026-115455](https://ubuntu.com/security/CVE-2026-115455) | 6.5 v3.1 | `gcc-16-base`, `libgcc-s1`, `libstdc++6` `16-20260322-1ubuntu1.1` | ClamAV uses its own C bitset operations. No C++ wide-stream extraction into std::bitset appears in the scanner source. The affected C++ runtime is installed for APT and absent from scanner and updater linkage on both platforms. |
+| [CVE-2026-13757](https://github.com/p11-glue/p11-kit/releases/tag/0.26.3) | 6.2 v3.1 | `libp11-kit0` `0.26.2-2` | FreshClam loads the trust library transitively. No p11-kit RPC server or RPC socket is configured. Recheck remote PKCS#11 support or install a distribution fix equivalent to upstream 0.26.3. |
+| [CVE-2026-18938](https://ubuntu.com/security/CVE-2026-18938) | 6.2 v3.1 | `libp11-kit0` `0.26.2-2` | This RPC overflow requires a 32-bit process. Both Linux targets run 64-bit executables without a p11-kit RPC service. Recheck on platform changes or a distribution fix equivalent to upstream 0.26.5. |
+| [CVE-2026-84785](https://openssl-library.org/news/secadv/20261124.txt) | 6.5 v3.1 | `libssl3t64`, `openssl`, `openssl-provider-legacy` `3.5.5-1ubuntu3.8` | Clamd accepts TCP and Unix sockets. Neither it nor the updater enables incoming QUIC streams. Recheck if QUIC is enabled or a distribution fix equivalent to OpenSSL 3.5.10 ships. |
+| [CVE-2026-88822](https://openssl-library.org/news/secadv/20261110.txt) | 6.5 v3.1 | `libssl3t64`, `openssl`, `openssl-provider-legacy` `3.5.5-1ubuntu3.8` | Neither scanner nor FreshClam uses QUIC peer autodetection. The libcurl builds on both platforms lack OpenSSL QUIC imports. Recheck on transport changes or a distribution fix equivalent to OpenSSL 3.5.10. |
+
 ## Temporary third-party image exceptions · added 2027-01-02
 
 **Recheck ASAP, before release and daily until resolved. All temporary entries expire
@@ -12,12 +105,14 @@ image is available, a pin changes, or the finding disappears. Verify both
 architectures and reassess immediately if exposure changes. Do not auto-renew.
 
 These are temporary risk acceptances, including uncertain and configuration-dependent
-paths. LiveKit JSON decoding and Prometheus HTTP parsing have reachable inputs.
+paths. The upstream LiveKit and Prometheus images remain development defaults.
+Their JSON decoding and HTTP parsing have reachable inputs. Signed releases
+use [patched builds](TODO.md#temporary-security-fixes) scanned independently.
 Limit voice access to authorized participants and keep monitoring private.
 Keep database clients restricted and review XML use before enabling extensions.
 
 Scope covers only the exact third-party digests below on Linux AMD64 and ARM64.
-[Machine rules](.github/server-image-exceptions.json) under `_temporary` match the
+[Machine rules](.github/server-image-exceptions.json) under `_temporary.images` match the
 service, image, scanner type, target and supplemental lock checksum where applicable.
 Each row contains package, installed version, advisory, maximum CVSS and reported
 fixed versions in that order. Any score or fix-list change requires a fresh review.
@@ -27,7 +122,9 @@ The [original scan baseline](https://github.com/CookieNom/KaedeChat/actions/runs
 was checked against vendor releases. Rechecked Dragonfly 2.2.3, Meilisearch
 1.60.2 and Prometheus 3.17.0 on both platforms on 2027-01-02. The Prometheus
 update removes CVE-2026-85280 and introduces CVE-2026-97050. Check for a
-patched Go build ASAP. The Grafana comparison used 13.4.1-distroless on AMD64.
+patched vendor build ASAP. On both platforms Grafana 13.4.1-distroless
+retained all eight advisories and increased affected package matches from
+24 to 146. Keep 13.1.13-distroless pending a compatible security update.
 The CVSS column gives the score followed by the scoring version.
 
 ### caddy · `caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0`

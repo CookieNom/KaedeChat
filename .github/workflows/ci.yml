@@ -89,6 +89,8 @@ jobs:
           backend: ${{ steps.images.outputs.backend }}
           frontend: ${{ steps.images.outputs.frontend }}
           capacity: ${{ steps.images.outputs.capacity }}
+          livekit: ${{ steps.images.outputs.livekit }}
+          prometheus: ${{ steps.images.outputs.prometheus }}
           clamav: ${{ steps.images.outputs.clamav }}
         env:
           TRIVY_IMAGE_SRC: docker
