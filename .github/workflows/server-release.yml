@@ -241,6 +241,9 @@ jobs:
           for role in "${roles[@]}"; do
             if [[ "$role" == cnpg ]]; then
               pin="ghcr.io/cookienom/kaedechat/cnpg@$SERVER_CNPG_IMAGE_DIGEST"
+              # The operator is distributed through the platform manifests,
+              # outside images.json. Include it in anonymous pull checks.
+              printf '%s %s\n' "$role" "$pin" >> image-pins
             else
               pin=$(jq -er --arg role "$role" '.images[$role]' assets/release.json)
             fi
@@ -266,7 +269,7 @@ jobs:
               docker pull --platform "linux/$arch" "$pin"
             done
             case "$role" in
-              backend|frontend|capacity|clamav|livekit|prometheus)
+              backend|frontend|capacity|clamav|livekit|prometheus|cnpg)
                 cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null ;;
             esac
           done < image-pins
@@ -307,6 +310,12 @@ jobs:
         with:
           subject-name: ghcr.io/cookienom/kaedechat/prometheus
           subject-digest: ${{ steps.assemble.outputs.prometheus }}
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        if: needs.guard.outputs.patched == 'true'
+        with:
+          subject-name: ghcr.io/cookienom/kaedechat/cnpg
+          subject-digest: ${{ steps.assemble.outputs.cnpg }}
           push-to-registry: true
       - name: Publish without moving the desktop updater
         env:
