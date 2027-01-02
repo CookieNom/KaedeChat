@@ -17,6 +17,11 @@ from app.media.processing import detect_audio_container, image_derivatives, vide
 from app.media.transcode import encode_video
 
 assert os.environ["KAEDE_SOFTWARE_VERSION"] == sys.argv[1]
+for tool in ("ffmpeg", "ffprobe"):
+    listing = subprocess.check_output([tool, "-hide_banner", "-protocols"], text=True)
+    protocols = {line.strip() for line in listing.splitlines() if line.startswith("  ")}
+    assert protocols == {"file", "pipe"}, (tool, protocols)
+
 for codec in ("JPEG", "PNG", "GIF", "WEBP"):
     source = io.BytesIO()
     Image.new("RGB", (64, 32), "red").save(source, format=codec)

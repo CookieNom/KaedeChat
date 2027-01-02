@@ -55,15 +55,15 @@ RUN tar -xf /tmp/vips.tar.xz --strip-components=1 \
         'Description: libvips with KaedeChat image codecs' > /pkg/DEBIAN/control \
     && dpkg-deb --build /pkg /tmp/vips.deb
 
-# Keep Debian's patched FFmpeg source and package version, without the
-# desktop, capture and network libraries used by the distribution build.
+# Verify upstream release signatures before refreshing the checksum.
+# Keep Debian's FFmpeg epoch and derive the version from the pinned source.
 FROM python-base AS ffmpeg
 WORKDIR /src
-RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install --no-install-recommends -y \
-        build-essential nasm pkg-config libdav1d-dev libwebp-dev libx264-dev libzimg-dev zlib1g-dev \
-    && apt-get source ffmpeg
-RUN cd ffmpeg-*/ \
+RUN apt-get update && apt-get install --no-install-recommends -y \
+    build-essential nasm pkg-config libdav1d-dev libwebp-dev libx264-dev libzimg-dev zlib1g-dev
+ADD --checksum=sha256:1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 \
+    https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz /tmp/ffmpeg.tar.xz
+RUN tar -xf /tmp/ffmpeg.tar.xz --strip-components=1 \
     && export DEB_BUILD_MAINT_OPTIONS=hardening=+all \
     && ./configure --prefix=/usr --disable-doc --disable-debug --disable-autodetect \
         --extra-cflags="$(dpkg-buildflags --get CPPFLAGS) $(dpkg-buildflags --get CFLAGS)" \
@@ -74,10 +74,11 @@ RUN cd ffmpeg-*/ \
         --disable-encoders --enable-encoder=aac,libwebp,libx264,mpeg4,rawvideo,wrapped_avframe \
     && make -j4 ffmpeg ffprobe \
     && install -Dm755 -t /pkg/usr/bin ffmpeg ffprobe \
-    && install -Dm644 debian/copyright /pkg/usr/share/doc/ffmpeg/copyright \
-    && mkdir /pkg/DEBIAN \
+    && install -Dm644 LICENSE.md /pkg/usr/share/doc/ffmpeg/copyright \
+    && install -m644 COPYING.* /pkg/usr/share/doc/ffmpeg/ \
+    && mkdir /pkg/DEBIAN debian && touch debian/control \
     && deps=$(dpkg-shlibdeps -O /pkg/usr/bin/ffmpeg /pkg/usr/bin/ffprobe) \
-    && printf '%s\n' 'Package: ffmpeg' "Version: $(dpkg-parsechangelog -S Version)+kaede1" \
+    && printf '%s\n' 'Package: ffmpeg' "Version: 7:$(cat RELEASE)-0kaede1" \
         "Architecture: $(dpkg --print-architecture)" 'Maintainer: KaedeChat' \
         "Depends: ${deps#shlibs:Depends=}" \
         'Description: FFmpeg for file-based media processing' > /pkg/DEBIAN/control \
