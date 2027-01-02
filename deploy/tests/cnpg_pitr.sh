@@ -7,11 +7,14 @@ w=$(mktemp -d /tmp/kaede-barman.XXXXXXXX)
 name="kaede-barman-$(openssl rand -hex 6)"
 export KUBECONFIG="$w/config"
 created=false
+backend="localhost/$name/backend:drill"
+built=false
 cleanup() {
     local result=$?
     if $created; then
         k3d cluster delete "$name" || result=1
     fi
+    if $built; then docker image rm "$backend" >/dev/null || result=1; fi
     rm -rf -- "$w"
     exit "$result"
 }
@@ -25,6 +28,8 @@ aee614683892dd4b44ff9f7afaca55254f1c28de17abbaa0552bf2e1228f7155  $w/barman.yaml
 8c21ba315125dc9b32f7c7e91dd25afd417b13865d5d4b1fd924b3387a404520  .kaede-tools/cnpg-1.31.0.yaml
 EOF
 
+docker build -q --target runtime -t "$backend" backend
+built=true
 k3d cluster create "$name" ${KAEDE_TEST_SUBNET:+--subnet "$KAEDE_TEST_SUBNET"} \
     --image "$(python3 -c 'from dev import K3S_IMAGE; print(K3S_IMAGE)')" --no-lb \
     --api-port "$(python3 -c 'from dev import api_address; print(api_address())')" \
@@ -35,6 +40,7 @@ created=true
 k3d kubeconfig get "$name" > "$KUBECONFIG"
 test "$(kubectl config current-context)" = "k3d-$name"
 k() { kubectl --context "k3d-$name" "$@"; }
+docker save "$backend" | docker exec -i "k3d-$name-server-0" ctr --namespace k8s.io images import -
 k apply --server-side -f "$w/cert.yaml" >/dev/null
 k apply --server-side -f .kaede-tools/cnpg-1.31.0.yaml >/dev/null
 for ns in chat restore archive; do k create namespace "$ns"; done
@@ -105,6 +111,54 @@ echo 'region=kaede' >> "$w/reader.env"
 k -n restore create secret generic s3 --from-env-file="$w/reader.env"
 k -n restore apply -f "$w/store.yaml"
 
+# Keep the application keys separate from the archive. Only the source can
+# write media. The recovery probe has no code path that creates an identity.
+garage bucket create kaede-attachments >/dev/null
+{
+    printf 'KAEDE_ENVIRONMENT=production\nKAEDE_DOMAIN=pitr.example.org\nKAEDE_APP_URL=https://pitr.example.org\n'
+    printf 'KAEDE_EMAIL_BACKEND=disabled\nKAEDE_DRAGONFLY_URL=redis://127.0.0.1:6379/0\n'
+    printf 'KAEDE_MEDIA_S3_ENDPOINT=http://garage.archive.svc.cluster.local:3900\n'
+    printf 'KAEDE_SECRET_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_')"
+    printf 'KAEDE_PROXY_SECRET=%s\n' "$(openssl rand -hex 32)"
+} > "$w/app.env"
+app_probe() {
+    local ns=$1 db=$2 owner=$3
+    local access=(--read)
+    if [[ $ns == chat ]]; then access+=(--write); fi
+    garage key create "media-$ns" > "$w/media"
+    garage bucket allow kaede-attachments "${access[@]}" --key "media-$ns" >/dev/null
+    awk '/^Key ID:/{print "KAEDE_MEDIA_S3_ACCESS_KEY="$NF} /^Secret key:/{print "KAEDE_MEDIA_S3_SECRET_KEY="$NF}' "$w/media" > "$w/media.env"
+    k -n "$ns" create secret generic probe --from-env-file="$w/app.env" --from-env-file="$w/media.env" >/dev/null
+    k -n "$ns" create -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: {name: probe}
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  containers:
+  - name: backend
+    image: $backend
+    imagePullPolicy: Never
+    command: [sleep, "600"]
+    envFrom:
+    - secretRef: {name: probe}
+    env:
+    - name: PGPASSWORD
+      valueFrom:
+        secretKeyRef: {name: $owner, key: password}
+    - {name: KAEDE_DATABASE_URL, value: "postgresql+asyncpg://kaede:\$(PGPASSWORD)@$db-rw/kaede"}
+EOF
+    k -n "$ns" wait pod/probe --for=condition=Ready --timeout=120s
+    if [[ $ns == chat ]]; then
+        k -n chat exec probe -- python -m alembic upgrade head
+    fi
+    k -n "$ns" exec -i probe -- python - "$ns" < deploy/internal/backup/testdata/pitr.py > "$w/$ns.digest"
+    grep -Eq '^[0-9a-f]{64}$' "$w/$ns.digest"
+    k -n "$ns" delete pod probe --grace-period=1 --wait=true
+}
+
 k create -f "$w/input.json"
 verify_operator_tls() {
     local settings
@@ -125,9 +179,13 @@ k -n chat wait --for=jsonpath='{.status.phase}'=completed backups.postgresql.cnp
 k -n chat wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/kaede-pg --timeout=120s
 
 # Both commits must be newer than the base backup, in archived WAL.
+app_probe chat kaede-pg kaede-pg-owner
 sql -c 'INSERT INTO pitr_markers VALUES (1)'
 stamp=$(sql -c "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
-sql -c 'UPDATE pitr_markers SET id = 2 WHERE id = 1'
+sql -c "UPDATE pitr_markers SET id = 2 WHERE id = 1;
+    UPDATE messages SET content='after target' WHERE id=208;
+    DELETE FROM search_index_outbox WHERE message_id=208;
+    DELETE FROM attachments WHERE id=201"
 wal=$(sql -c 'SELECT pg_walfile_name(pg_current_wal_insert_lsn())')
 sql -c 'SELECT pg_switch_wal()'
 [[ "$wal" =~ ^[0-9A-F]{24}$ ]]
@@ -138,6 +196,9 @@ for _ in {1..60}; do
 done
 [[ "$archived" == "$wal" || "$archived" > "$wal" ]]
 test "$(sql -c 'SELECT array_agg(id ORDER BY id) FROM pitr_markers')" = '{2}'
+test "$(sql -c 'SELECT count(*) FROM attachments')" = 0
+test "$(sql -c 'SELECT count(*) FROM search_index_outbox')" = 0
+test "$(sql -c 'SELECT content FROM messages WHERE id=208')" = 'after target'
 
 # Prove the archive is sufficient after losing the original database and disk.
 volume=$(k -n chat get pvc kaede-pg-1 -o jsonpath='{.spec.volumeName}')
@@ -157,5 +218,8 @@ verify_operator_tls restore kaede-recovery-1
 recovered=$(k -n restore exec kaede-recovery-1 -c postgres -- psql -XAt -d kaede \
     -c 'SELECT array_agg(id ORDER BY id),pg_is_in_recovery() FROM pitr_markers')
 test "$recovered" = '{1}|f'
+app_probe restore kaede-recovery kaede-recovery-app
+cmp "$w/chat.digest" "$w/restore.digest"
+echo "Recovered the same signing identity, message, attachment bytes and pending search job"
 k -n restore exec kaede-recovery-1 -c postgres -- pg_amcheck --database=kaede --install-missing
 echo "Barman restored exactly the pre-target transaction using read-only credentials"
