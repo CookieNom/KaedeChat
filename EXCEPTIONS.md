@@ -24,11 +24,11 @@ Each row contains package, installed version, advisory, maximum CVSS and reporte
 fixed versions in that order. Any score or fix-list change requires a fresh review.
 Application images, other advisories, inventory and secret checks are excluded.
 
-The [scan baseline](https://github.com/CookieNom/KaedeChat/actions/runs/53223278569)
-was checked against vendor releases. Some dependencies have fixes but still ship in
-the vendor image. For Dragonfly 2.2.3, Meilisearch 1.60.2, Grafana 13.4.1-distroless
-and Prometheus 3.17.0, only package and advisory pairs still observed in the newer
-AMD64 image or its source lock qualify. Verify compatibility before switching versions.
+The [original scan baseline](https://github.com/CookieNom/KaedeChat/actions/runs/53223278569)
+was checked against vendor releases. Rechecked Dragonfly 2.2.3, Meilisearch
+1.60.2 and Prometheus 3.17.0 on both platforms on 2027-01-02. The Prometheus
+update removes CVE-2026-85280 and introduces CVE-2026-97050. Check for a
+patched Go build ASAP. The Grafana comparison used 13.4.1-distroless on AMD64.
 The CVSS column gives the score followed by the scoring version.
 
 ### caddy · `caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0`
@@ -146,31 +146,31 @@ The CVSS column gives the score followed by the scoring version.
 | [CVE-2026-9538](https://www.cve.org/CVERecord?id=CVE-2026-9538) | 7.5 v3.1 | `libperl5.40`, `perl`, `perl-base`, `perl-modules-5.40` `5.40.1-6+deb13u1` | No Archive::Tar extraction in the deployed service. Verify any extra Perl scripts processing untrusted tarballs before allowing. |
 | [CVE-2026-95619](https://www.cve.org/CVERecord?id=CVE-2026-95619) | 7.7 v3.1 | `gcc-14-base`, `libgcc-s1`, `libstdc++6` `14.2.0-19` | Both architectures have LLVM importing the affected aligned allocation entry point. No evidence that SQL inputs can request problematic sizes. Keep open until updated or excluded. |
 
-### dragonfly · `docker.dragonflydb.io/dragonflydb/dragonfly:v1.40.2@sha256:18afa43e911f1dff18c7d1eb452361876d9702bb1cdff5c5d75c69617a4065c9`
+### dragonfly · `docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.3@sha256:1f5c74618ca66f2ea4fe132ea3e4921ca704ac21b85f917cb5488924b948bafc`
 
 | Advisory | CVSS | Package and version | Kaede impact |
 |---|---|---|---|
-| [CVE-2022-24834](https://www.cve.org/CVERecord?id=CVE-2022-24834) | 8.8 v3.1 | `lua-cjson` `2.1.0+dfsg-2.1`<br>`redis-tools` `5:6.0.16-1ubuntu1.1` | The flagged lua-cjson library is linked by Redis tools, not Dragonfly. Confirm the separate bundled cjson implementation before extending any waiver to Lua in general. |
-| [CVE-2022-41409](https://www.cve.org/CVERecord?id=CVE-2022-41409) | 7.5 v3.1 | `libpcre2-8-0` `10.39-3ubuntu0.1` | The pcre2test program is absent in both architectures. Dragonfly does not run test subject lines. |
+| [CVE-2022-24834](https://www.cve.org/CVERecord?id=CVE-2022-24834) | 8.8 v3.1 | `lua-cjson` `2.1.0+dfsg-2.1`<br>`redis-tools` `5:6.0.16-1ubuntu1.2` | The flagged lua-cjson library is linked by Redis tools, not Dragonfly. Confirm the separate bundled cjson implementation before extending any waiver to Lua in general. |
+| [CVE-2022-41409](https://www.cve.org/CVERecord?id=CVE-2022-41409) | 7.5 v3.1 | `libpcre2-8-0` `10.39-3ubuntu0.2` | The pcre2test program is absent in both architectures. Dragonfly does not run test subject lines. |
 | [CVE-2022-4899](https://www.cve.org/CVERecord?id=CVE-2022-4899) | 7.5 v3.1 | `libzstd1` `1.4.8+dfsg-3build1` | The affected zstd command-line tool is absent from both images. The libzstd runtime package does not expose that argument parser. |
-| [CVE-2023-25155](https://www.cve.org/CVERecord?id=CVE-2023-25155) | 6.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | Redis server command handlers are not running. Both images contain redis-tools, no redis-server. Kaede starts Dragonfly and the legacy CLI only requests SAVE. |
-| [CVE-2023-28856](https://www.cve.org/CVERecord?id=CVE-2023-28856) | 6.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | Redis server command handlers are not running. Both images contain redis-tools, no redis-server. Kaede starts Dragonfly and the legacy CLI only requests SAVE. |
-| [CVE-2024-31228](https://www.cve.org/CVERecord?id=CVE-2024-31228) | 6.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | Redis server command handlers are not running. Both images contain redis-tools, no redis-server. Kaede starts Dragonfly and the legacy CLI only requests SAVE. |
-| [CVE-2024-31449](https://www.cve.org/CVERecord?id=CVE-2024-31449) | 8.8 v3.1 | `lua-bitop` `1.0.2-5` | Both Dragonfly executables omit the Ubuntu bitop shared library used by redis-cli. Dragonfly fixed its own Lua bitop issue in PR 4854 before this v1.40.2 release. |
-| [CVE-2024-46981](https://www.cve.org/CVERecord?id=CVE-2024-46981) | 9.8 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | No Redis server runs in the image. The Lua 5.1 libraries belong to Redis tools while Dragonfly uses its own Lua 5.4 interpreter. Kaede never sends arbitrary user scripts. |
-| [CVE-2025-21605](https://www.cve.org/CVERecord?id=CVE-2025-21605) | 7.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
-| [CVE-2025-32023](https://www.cve.org/CVERecord?id=CVE-2025-32023) | 8.8 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
-| [CVE-2025-46818](https://www.cve.org/CVERecord?id=CVE-2025-46818) | 7.3 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | No Redis server runs in the image. The Lua 5.1 libraries belong to Redis tools while Dragonfly uses its own Lua 5.4 interpreter. Kaede never sends arbitrary user scripts. |
-| [CVE-2025-46819](https://www.cve.org/CVERecord?id=CVE-2025-46819) | 7.1 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | No Redis server runs in the image. The Lua 5.1 libraries belong to Redis tools while Dragonfly uses its own Lua 5.4 interpreter. Kaede never sends arbitrary user scripts. |
-| [CVE-2025-48367](https://www.cve.org/CVERecord?id=CVE-2025-48367) | 7.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
+| [CVE-2023-25155](https://www.cve.org/CVERecord?id=CVE-2023-25155) | 6.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | Redis server command handlers are not running. Both images contain redis-tools, no redis-server. Kaede starts Dragonfly and the legacy CLI only requests SAVE. |
+| [CVE-2023-28856](https://www.cve.org/CVERecord?id=CVE-2023-28856) | 6.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | Redis server command handlers are not running. Both images contain redis-tools, no redis-server. Kaede starts Dragonfly and the legacy CLI only requests SAVE. |
+| [CVE-2024-31228](https://www.cve.org/CVERecord?id=CVE-2024-31228) | 6.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | Redis server command handlers are not running. Both images contain redis-tools, no redis-server. Kaede starts Dragonfly and the legacy CLI only requests SAVE. |
+| [CVE-2024-31449](https://www.cve.org/CVERecord?id=CVE-2024-31449) | 8.8 v3.1 | `lua-bitop` `1.0.2-5` | Both Dragonfly executables omit the Ubuntu bitop shared library used by redis-cli. Dragonfly fixed its own Lua bitop issue in PR 4854 before v2.2.3. |
+| [CVE-2024-46981](https://www.cve.org/CVERecord?id=CVE-2024-46981) | 9.8 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | No Redis server runs in the image. The Lua 5.1 libraries belong to Redis tools while Dragonfly uses its own Lua 5.4 interpreter. Kaede never sends arbitrary user scripts. |
+| [CVE-2025-21605](https://www.cve.org/CVERecord?id=CVE-2025-21605) | 7.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
+| [CVE-2025-32023](https://www.cve.org/CVERecord?id=CVE-2025-32023) | 8.8 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
+| [CVE-2025-46818](https://www.cve.org/CVERecord?id=CVE-2025-46818) | 7.3 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | No Redis server runs in the image. The Lua 5.1 libraries belong to Redis tools while Dragonfly uses its own Lua 5.4 interpreter. Kaede never sends arbitrary user scripts. |
+| [CVE-2025-46819](https://www.cve.org/CVERecord?id=CVE-2025-46819) | 7.1 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | No Redis server runs in the image. The Lua 5.1 libraries belong to Redis tools while Dragonfly uses its own Lua 5.4 interpreter. Kaede never sends arbitrary user scripts. |
+| [CVE-2025-48367](https://www.cve.org/CVERecord?id=CVE-2025-48367) | 7.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
 | [CVE-2025-49844](https://www.cve.org/CVERecord?id=CVE-2025-49844) | 10.0 v3.1 | `liblua5.1-0` `5.1.5-8.1build4` | The flagged Ubuntu Lua 5.1 runtime is linked by Redis tools. The Dragonfly executable does not import it and uses a separate Lua 5.4 interpreter. No Redis server is present. |
-| [CVE-2026-137717](https://www.cve.org/CVERecord?id=CVE-2026-137717) | 7.5 v3.1 | `libgssapi-krb5-2`, `libk5crypto3`, `libkrb5-3`, `libkrb5support0` `1.19.2-2ubuntu0.8` | Neither architecture ships krb5kdc. Kaede never starts a Kerberos KDC or serves cross-realm ticket requests. |
+| [CVE-2026-137717](https://www.cve.org/CVERecord?id=CVE-2026-137717) | 7.5 v3.1 | `libgssapi-krb5-2`, `libk5crypto3`, `libkrb5-3`, `libkrb5support0` `1.19.2-2ubuntu0.12` | Neither architecture ships krb5kdc. Kaede never starts a Kerberos KDC or serves cross-realm ticket requests. |
 | [CVE-2026-141999](https://ubuntu.com/security/CVE-2026-141999) | 8.1 v3.1 | `libtirpc-common`, `libtirpc3` `1.3.2-2ubuntu0.1` | Neither Dragonfly executable imports libtirpc and Kaede uses Redis over TCP. Ubuntu lists this advisory but the primary CVE record could not be independently retrieved. Keep the match pending confirmation. |
-| [CVE-2026-144713](https://www.cve.org/CVERecord?id=CVE-2026-144713) | 8.2 v3.1 | `libgssapi-krb5-2`, `libk5crypto3`, `libkrb5-3`, `libkrb5support0` `1.19.2-2ubuntu0.8` | The Dragonfly executable has no Kerberos dependencies and no realm or GSS credential forwarding is configured. Kerberos client libraries are transitive packages. |
-| [CVE-2026-144714](https://www.cve.org/CVERecord?id=CVE-2026-144714) | 6.5 v3.1 | `libgssapi-krb5-2`, `libk5crypto3`, `libkrb5-3`, `libkrb5support0` `1.19.2-2ubuntu0.8` | Neither architecture ships krb5kdc. Kaede never starts a Kerberos KDC or serves cross-realm ticket requests. |
-| [CVE-2026-146838](https://www.cve.org/CVERecord?id=CVE-2026-146838) | 7.4 v3.1 | `libc-bin`, `libc6` `2.35-0ubuntu3.14` | Needs CP1255 or CP1258 wide-character conversion. No matching locale configured by Kaede. Verify operator locale overrides and any custom native modules. |
-| [CVE-2026-148716](https://www.cve.org/CVERecord?id=CVE-2026-148716) | 6.5 v3.1 | `libc-bin`, `libc6` `2.35-0ubuntu3.14` | Ubuntu lists a Jammy security update beyond the installed libc. DNS response handling depends on resolver options. Check no-aaaa for cluster and host resolvers and upgrade. |
-| [CVE-2026-66373](https://www.cve.org/CVERecord?id=CVE-2026-66373) | 7.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.1` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
+| [CVE-2026-144713](https://www.cve.org/CVERecord?id=CVE-2026-144713) | 8.2 v3.1 | `libgssapi-krb5-2`, `libk5crypto3`, `libkrb5-3`, `libkrb5support0` `1.19.2-2ubuntu0.12` | The Dragonfly executable has no Kerberos dependencies and no realm or GSS credential forwarding is configured. Kerberos client libraries are transitive packages. |
+| [CVE-2026-144714](https://www.cve.org/CVERecord?id=CVE-2026-144714) | 6.5 v3.1 | `libgssapi-krb5-2`, `libk5crypto3`, `libkrb5-3`, `libkrb5support0` `1.19.2-2ubuntu0.12` | Neither architecture ships krb5kdc. Kaede never starts a Kerberos KDC or serves cross-realm ticket requests. |
+| [CVE-2026-146838](https://www.cve.org/CVERecord?id=CVE-2026-146838) | 7.4 v3.1 | `libc-bin`, `libc6` `2.35-0ubuntu3.19` | Needs CP1255 or CP1258 wide-character conversion. No matching locale configured by Kaede. Verify operator locale overrides and any custom native modules. |
+| [CVE-2026-148716](https://www.cve.org/CVERecord?id=CVE-2026-148716) | 6.5 v3.1 | `libc-bin`, `libc6` `2.35-0ubuntu3.19` | Ubuntu lists a Jammy security update beyond the installed libc. DNS response handling depends on resolver options. Check no-aaaa for cluster and host resolvers and upgrade. |
+| [CVE-2026-66373](https://www.cve.org/CVERecord?id=CVE-2026-66373) | 7.5 v3.1 | `redis-tools` `5:6.0.16-1ubuntu1.2` | These defects affect the Redis server. No redis-server exists on either architecture. Kaede starts Dragonfly and uses redis-cli for legacy SAVE only. Do not extend this decision to external Redis. |
 | [CVE-2026-85231](https://www.cve.org/CVERecord?id=CVE-2026-85231) | 6.5 v3.1 | `libtirpc-common`, `libtirpc3` `1.3.2-2ubuntu0.1` | No RPCSEC_GSS server is started. The Dragonfly executable imports no libtirpc on either architecture. Traffic uses Redis protocol on TCP 6379. |
 | [CVE-2026-91094](https://www.cve.org/CVERecord?id=CVE-2026-91094) | 7.1 v3.1 | `dpkg` `1.21.1ubuntu2.6` | No dpkg-source binary in either image and Kaede does not unpack Debian quilt sources during service startup. |
 
@@ -217,12 +217,12 @@ The CVSS column gives the score followed by the scoring version.
 | [CVE-2026-97047](https://www.cve.org/CVERecord?id=CVE-2026-97047) | 7.5 v3.1 | `golang.org/x/net` `v0.62.0`<br>`stdlib` `v1.26.10` | Loki links ReverseProxy, but the default single-process local config uses no external query backend. Recheck distributed deployments. |
 | [CVE-2026-97048](https://www.cve.org/CVERecord?id=CVE-2026-97048) | 7.5 v3.1 | `stdlib` `v1.26.10` | Loki includes form and reverse proxy code. The default network policy limits callers to the API and Grafana. Custom ingestion and query clients can alter the exposure. |
 
-### meilisearch · `getmeili/meilisearch:v1.51.0@sha256:a9eb29ee09ab4943db3b4c68620bd6f3382e6b2b0ac4431c0e607b48dbcd4c14`
+### meilisearch · `getmeili/meilisearch:v1.60.2@sha256:b157ba34b1b66bd0a9bfe88a67b50bcd75048a33eea23d5b3a421b42de9fcc64`
 
 | Advisory | CVSS | Package and version | Kaede impact |
 |---|---|---|---|
 | [CVE-2026-124747](https://www.cve.org/CVERecord?id=CVE-2026-124747) | 7.5 v3.1 | `busybox`, `busybox-binsh`, `ssl_client` `1.37.0-r20` | Tini runs the search daemon via a fixed shell command. Neither the entrypoint nor Kaede runtime probes perform BusyBox wget FTP resume. |
-| [CVE-2026-140014](https://www.cve.org/CVERecord?id=CVE-2026-140014) | 6.5 v3.1 | `cookie` `0.16.2`<br>`cookie` `0.18.1` | PrivateJar requires the private feature and aes-gcm and rand for both cookie 0.16.2 and 0.18.1. Neither resolved package has those dependencies in the pinned source lock. Applies only to that lock. |
+| [CVE-2026-140014](https://www.cve.org/CVERecord?id=CVE-2026-140014) | 6.5 v3.1 | `cookie` `0.16.2` | Only cookie 0.16.2 remains flagged. Its verified source lock omits the AES-GCM and rand dependencies needed for PrivateJar. Recheck if feature resolution changes. |
 | [CVE-2026-140044](https://www.cve.org/CVERecord?id=CVE-2026-140044) | 7.5 v3.1 | `busybox`, `busybox-binsh`, `ssl_client` `1.37.0-r20` | No OpenRC httpd service or busybox-extras-openrc installation found in either platform image. Meilisearch serves its own private HTTP endpoint. |
 | [CVE-2026-38753](https://www.cve.org/CVERecord?id=CVE-2026-38753) | 7.5 v3.1 | `busybox`, `busybox-binsh`, `ssl_client` `1.37.0-r20` | Tini executes a constant search command. No query becomes an AWK program. |
 | [CVE-2026-38754](https://www.cve.org/CVERecord?id=CVE-2026-38754) | 7.5 v3.1 | `busybox`, `busybox-binsh`, `ssl_client` `1.37.0-r20` | The Tini entrypoint runs a constant /bin/sh -c /bin/meilisearch command. No field expansion depends on application inputs. |
@@ -268,20 +268,21 @@ The CVSS column gives the score followed by the scoring version.
 | [CVE-2026-97032](https://www.cve.org/CVERecord?id=CVE-2026-97032) | 7.5 v3.1 | `stdlib` `v1.24.6` | govulncheck 1.11.0 found only the stdlib module match in the pinned gosu 1.20 binaries. The affected package is absent on both architectures. |
 | [CVE-2026-97047](https://www.cve.org/CVERecord?id=CVE-2026-97047) | 7.5 v3.1 | `stdlib` `v1.24.6` | govulncheck 1.11.0 found only the stdlib module match in the pinned gosu 1.20 binaries. The affected package is absent on both architectures. |
 
-### prometheus · `prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9`
+### prometheus · `prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c`
 
 | Advisory | CVSS | Package and version | Kaede impact |
 |---|---|---|---|
-| [CVE-2026-162186](https://www.cve.org/CVERecord?id=CVE-2026-162186) | 6.9 v4.0 | `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc`, `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp` `v1.45.0` | The OTLP exporter is linked, but the standard prometheus workload does not configure an OTLP collector. Reassess custom telemetry settings and collector throttling responses. |
-| [CVE-2026-162188](https://www.cve.org/CVERecord?id=CVE-2026-162188) | 6.9 v4.0 | `go.opentelemetry.io/otel/exporters/otlp/otlptrace`, `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc`, `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp` `v1.45.0` | The linked OTLP exporter could drop batches if enabled and given invalid metadata. No export configuration for prometheus in the default workload. Application tracing uses a separate process. |
-| [CVE-2026-97044](https://www.cve.org/CVERecord?id=CVE-2026-97044) | 7.5 v3.1 | `golang.org/x/net` `v0.62.0`<br>`stdlib` `v1.26.11` | Scraping uses static API targets. Unicode hostname processing remains linked in Prometheus and promtool. Recheck discovery plugins and custom targets. |
-| [CVE-2026-97047](https://www.cve.org/CVERecord?id=CVE-2026-97047) | 7.5 v3.1 | `golang.org/x/net` `v0.62.0`<br>`stdlib` `v1.26.11` | Prometheus and promtool link Go HTTP handlers. Static scrape targets do not act as an arbitrary reverse proxy. Reassess external service discovery or added proxies. |
-| [CVE-2026-97048](https://www.cve.org/CVERecord?id=CVE-2026-97048) | 7.5 v3.1 | `stdlib` `v1.26.11` | The query handlers parse HTTP form data. Internal clients can supply the affected headers. Keep monitoring private and require a build with fixed Go HTTP parsing. |
+| [CVE-2026-162186](https://www.cve.org/CVERecord?id=CVE-2026-162186) | 6.9 v4.0 | `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc`, `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp` `v1.47.0` | The OTLP exporter is linked, but the standard prometheus workload does not configure an OTLP collector. Reassess custom telemetry settings and collector throttling responses. |
+| [CVE-2026-162188](https://www.cve.org/CVERecord?id=CVE-2026-162188) | 6.9 v4.0 | `go.opentelemetry.io/otel/exporters/otlp/otlptrace`, `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc`, `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp` `v1.47.0` | The linked OTLP exporter could drop batches if enabled and given invalid metadata. No export configuration for prometheus in the default workload. Application tracing uses a separate process. |
+| [CVE-2026-97044](https://www.cve.org/CVERecord?id=CVE-2026-97044) | 7.5 v3.1 | `golang.org/x/net` `v0.63.0`<br>`stdlib` `v1.27.4` | Scraping uses static API targets. Unicode hostname processing remains linked in Prometheus and promtool. Recheck discovery plugins and custom targets. |
+| [CVE-2026-97047](https://www.cve.org/CVERecord?id=CVE-2026-97047) | 7.5 v3.1 | `golang.org/x/net` `v0.63.0`<br>`stdlib` `v1.27.4` | Prometheus and promtool link Go HTTP handlers. Static scrape targets do not act as an arbitrary reverse proxy. Reassess external service discovery or added proxies. |
+| [CVE-2026-97048](https://www.cve.org/CVERecord?id=CVE-2026-97048) | 7.5 v3.1 | `stdlib` `v1.27.4` | The query handlers parse HTTP form data. Internal clients can supply the affected headers. Keep monitoring private and require a build with fixed Go HTTP parsing. |
+| [CVE-2026-97050](https://pkg.go.dev/vuln/GO-2026-7038) | 7.5 v3.1 | `stdlib` `v1.27.4` | Go JSON decoding can exhaust resources. Keep the monitoring API private and restrict discovery and configuration inputs. Replace with a vendor build using Go 1.27.5 or later. |
 
 ## Server runtime images · added 2027-01-01
 
 The [release scanner](.github/scripts/scan-server-images.sh) reports these
-[38 matches](.github/server-image-exceptions.json) as reviewed on Linux amd64
+[30 matches](.github/server-image-exceptions.json) as reviewed on Linux amd64
 and arm64. Each rule requires the exact image reference, service, scan type,
 target, package, version and advisory. Other findings, secret checks and
 inventory requirements remain blocking. Remove the corresponding entries when
@@ -310,20 +311,6 @@ advisory scope, features or runtime inputs before relying on these decisions.
 | 3.1 | 5.9 | [CVE-2026-56860](https://github.com/advisories/GHSA-25mv-j2qr-v5jq), [CVE-2026-97049](https://github.com/advisories/GHSA-xrc2-rmr6-rf67) |
 | 3.1 | 4.8 | [CVE-2025-68121](https://github.com/advisories/GHSA-h355-32pf-p2xm) |
 | 3.1 | 3.7 | [CVE-2026-97053](https://github.com/advisories/GHSA-cqvg-7mcp-4gwj) |
-
-### Meilisearch 1.51.0 · Rust dependencies
-
-- **Scope.** Only the supplemental [Cargo.lock](https://github.com/meilisearch/meilisearch/blob/a765263e32424145adc18fa44462fd82c5666c56/Cargo.lock) scan for `getmeili/meilisearch:v1.51.0@sha256:a9eb29ee09ab4943db3b4c68620bd6f3382e6b2b0ac4431c0e607b48dbcd4c14`. The lock must match SHA-256 `01f3a80fa64dd44e74e6d24bd1ee081979f1b85ede058e1e837922019420cd45`. Findings in the runtime image itself remain blocking.
-- **Kaede impact.** [Kaede sends JSON documents and queries](backend/app/search/meili.py). The [dashboard build script](https://github.com/meilisearch/meilisearch/blob/a765263e32424145adc18fa44462fd82c5666c56/crates/meilisearch/build.rs#L49-L66) uses zip 6.0.0 only during the upstream build. [Candle 0.9.2](https://docs.rs/crate/candle-core/0.9.2/source/src/) uses zip 7.2.0 to read model data. Neither streaming extraction nor filesystem extraction is used on this path. Both versions omit legacy decoders. The lock lacks the required `bitstream-io` dependency. The optional [reqwest HTTP/3 path](https://docs.rs/crate/reqwest/0.12.28/source/Cargo.toml) to quinn-proto requires `h3` and `h3-quinn`, both absent.
-- **Removal.** Remove each entry when Meilisearch updates to the fixed crate. Reassess before enabling archive or model imports, legacy ZIP decoders or HTTP/3. These exceptions do not cover upstream builds.
-
-| Package | Reviewed versions | Advisory | CVSS version | Score | Fixed in |
-| --- | --- | --- | --- | --- | --- |
-| zip | 6.0.0, 7.2.0 | [CVE-2026-115905](https://github.com/advisories/GHSA-m665-v7pm-7grj) | 4.0 | 9.4 | 9.0.5 |
-| zip | 6.0.0, 7.2.0 | [CVE-2026-115907](https://github.com/advisories/GHSA-9hj8-73fh-9963) | 3.1 | 7.5 | 9.0.0 |
-| zip | 7.2.0 | [CVE-2026-115908](https://github.com/advisories/GHSA-hjqx-j4rw-g7xv) | 3.1 | 7.4 | 9.0.0 |
-| zip | 6.0.0, 7.2.0 | [CVE-2026-115909](https://github.com/advisories/GHSA-q7v9-x93c-xqv3) | 3.1 | 7.5 | 9.0.0 |
-| quinn-proto | 0.11.14 | [GHSA-4w2j-m93h-cj5j](https://github.com/advisories/GHSA-4w2j-m93h-cj5j) | 3.1 | 7.5 | 0.11.15 |
 
 ## OpenTelemetry Go otlptrace 1.48.0 · added 2026-12-30
 

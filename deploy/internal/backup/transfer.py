@@ -312,7 +312,7 @@ def broker_identity(client):
     server = client.info("server")
     replication = client.info("replication")
     require(
-        server.get("dragonfly_version") in ("df-v1.39.0", "df-v1.40.2")
+        server.get("dragonfly_version") in ("df-v1.39.0", "df-v1.40.2", "df-v2.2.3")
         and client.info("cluster").get("cluster_enabled") == 0
         and replication.get("role") == "master"
         and replication.get("master_replid")

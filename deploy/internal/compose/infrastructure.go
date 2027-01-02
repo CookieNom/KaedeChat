@@ -81,7 +81,7 @@ func (b *builder) infrastructure() {
 		search := b.service("meilisearch", "meilisearch")
 		b.network(search, "search")
 		b.volume(search, "meilisearch-data", "/meili_data")
-		search["environment"] = settings{"MEILI_ENV": "production", "MEILI_NO_ANALYTICS": "true"}
+		search["environment"] = settings{"MEILI_ENV": "production", "MEILI_NO_ANALYTICS": "true", "MEILI_UPGRADE_DB": "true"}
 		b.vendor(search, "meilisearch", settings{"MEILI_MASTER_KEY": b.credential("KAEDE_SEARCH_MASTER_KEY")})
 	}
 	if b.voice() {

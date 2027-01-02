@@ -43,13 +43,13 @@ type Options struct {
 var namespace = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var images = settings{
 	"postgres":    "postgres:16.16-alpine",
-	"dragonfly":   "docker.dragonflydb.io/dragonflydb/dragonfly:v1.40.2",
+	"dragonfly":   "docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.3",
 	"garage":      "dxflrs/garage:v2.6.0",
 	"clamav":      "kaede-clamav:development",
-	"meilisearch": "getmeili/meilisearch:v1.51.0",
+	"meilisearch": "getmeili/meilisearch:v1.60.2",
 	"caddy":       "caddy:2.11.9-alpine",
 	"livekit":     "livekit/livekit-server:v1.14.1",
-	"prometheus":  "prom/prometheus:v3.13.7",
+	"prometheus":  "prom/prometheus:v3.17.0",
 	"grafana":     "grafana/grafana:13.1.13-distroless",
 	"loki":        "grafana/loki:3.7.11",
 }
@@ -254,6 +254,8 @@ func (r *renderer) add(w workload) rendered {
 		switch image {
 		case images["dragonfly"]:
 			image = "docker.dragonflydb.io/dragonflydb/dragonfly:v1.39.0"
+		case images["meilisearch"]:
+			image = "getmeili/meilisearch:v1.51.0"
 		case images["garage"]:
 			image = "dxflrs/garage:v2.3.0"
 		case images["postgres"]:

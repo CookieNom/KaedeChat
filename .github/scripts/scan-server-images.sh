@@ -39,14 +39,14 @@ garage_inventory() {
 }
 
 meilisearch_inventory() {
-  local revision=a765263e32424145adc18fa44462fd82c5666c56
-  [[ "$image" == getmeili/meilisearch:v1.51.0@sha256:a9eb29ee09ab4943db3b4c68620bd6f3382e6b2b0ac4431c0e607b48dbcd4c14 ]] || return 1
+  local revision=d53dc89c573471dacbc6e4d4d95cdac19b47507e
+  [[ "$image" == getmeili/meilisearch:v1.60.2@sha256:b157ba34b1b66bd0a9bfe88a67b50bcd75048a33eea23d5b3a421b42de9fcc64 ]] || return 1
   jq -e --arg revision "$revision" '
     .Metadata.ImageConfig.config.Labels["org.opencontainers.image.revision"] == $revision
     and any(.Results[]?; .Class == "os-pkgs" and (.Packages | length) > 0)' "$report" >/dev/null || return 1
-  cargo_inventory meilisearch 1.51.0 milli \
+  cargo_inventory meilisearch 1.60.2 milli \
     "https://raw.githubusercontent.com/meilisearch/meilisearch/$revision/Cargo.lock" \
-    01f3a80fa64dd44e74e6d24bd1ee081979f1b85ede058e1e837922019420cd45
+    9dc13a4284a21b470417208c4133d3307fd273a2c9177c48152e16ef45ea2580
 }
 
 # Supplement the image scan with the full source lock, including build dependencies.

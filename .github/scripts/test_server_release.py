@@ -187,11 +187,11 @@ cp fixture.json "$report"
             # An image may contain its own Cargo.lock. Only the supplemental,
             # checksum-verified download qualifies for a runtime exception.
             embedded = {"Type": "cargo", "Target": "Cargo.lock", "Vulnerabilities": [
-                {"Severity": "CRITICAL", "VulnerabilityID": "CVE-2026-115905",
-                 "PkgName": "zip", "InstalledVersion": "6.0.0"}]}
+                {"Severity": "MEDIUM", "VulnerabilityID": "CVE-2026-140014",
+                 "PkgName": "cookie", "InstalledVersion": "0.16.2", "FixedVersion": "0.18.3",
+                 "CVSS": {"ghsa": {"V3Score": 6.5}}}]}
             embedded_scan = run([inventory, embedded])
-            self.assertIn("CRITICAL\tCVE-2026-115905", embedded_scan.stdout)
-            self.assertNotIn("REVIEWED", embedded_scan.stdout)
+            self.assertIn("BLOCKING\tMEDIUM\tCVE-2026-140014", embedded_scan.stdout)
 
             rules = json.loads((script.parents[1] / "server-image-exceptions.json").read_text())
             postgres = rules["postgres"]["image"]

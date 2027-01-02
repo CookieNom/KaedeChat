@@ -246,6 +246,9 @@ func TestComposeConfig(t *testing.T) {
 			if !targets["postgres-data"] || targets["garage-meta"] != (mode != "external") || targets["garage-data"] != (mode != "external") || targets["meilisearch-data"] != (mode == "full") {
 				t.Fatalf("incorrect probe mounts %v", targets)
 			}
+			if mode == "full" && result.Services["meilisearch"].Environment["MEILI_UPGRADE_DB"] != "true" {
+				t.Fatal("bundled search would reject the existing index after a version change")
+			}
 			if result.Name != p.Name {
 				t.Fatal("project identity changed")
 			}

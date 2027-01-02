@@ -73,8 +73,12 @@ func (r *renderer) dataServices() {
 		}
 	}
 	if r.search {
+		env := settings{"MEILI_ENV": "production", "MEILI_MASTER_KEY": v["KAEDE_SEARCH_MASTER_KEY"], "MEILI_NO_ANALYTICS": "true"}
+		if r.Setup == nil {
+			env["MEILI_UPGRADE_DB"] = "true"
+		}
 		r.add(workload{name: "meilisearch", stateful: true, ports: []int{7700},
-			env: settings{"MEILI_ENV": "production", "MEILI_MASTER_KEY": v["KAEDE_SEARCH_MASTER_KEY"], "MEILI_NO_ANALYTICS": "true"}, mounts: []mount{pvc("data", "meilisearch-data", "/meili_data")}})
+			env: env, mounts: []mount{pvc("data", "meilisearch-data", "/meili_data")}})
 	}
 }
 func (r *renderer) application() {

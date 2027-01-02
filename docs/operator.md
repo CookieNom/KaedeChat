@@ -1884,7 +1884,7 @@ database URL.
 
 For HA, fence every other broker client before capture. The helper reads
 **every key** in the selected database twice. Allow time for both passes
-and memory for per-key digests and the largest value. Use Dragonfly 1.40.2 or 1.39.0
+and memory for per-key digests and the largest value. Use Dragonfly 2.2.3, 1.40.2 or 1.39.0
 in standalone mode on the writable endpoint. The account needs INFO,
 CLIENT ID, SCAN, TYPE, XLEN, XINFO GROUPS, PEXPIRETIME, DUMP, TIME and
 DBSIZE. Keys over 1 MiB or serialized values over 512 MiB abort capture.
@@ -2537,6 +2537,12 @@ For development, create the empty node with `make dev-cluster`, run
 same `.env` and stop the old project first so its ports are free.
 
 ## Upgrade and rollback
+
+Before changing the bundled Meilisearch version, take a snapshot of the
+search volume while the service is stopped. The new container upgrades
+the index in place on startup. To return to the old version, restore its
+snapshot before starting it. External search operators should follow the
+[Meilisearch upgrade guide](https://www.meilisearch.com/docs/learn/update_and_migration/updating).
 
 ### Signed server releases
 
