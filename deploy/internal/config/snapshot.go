@@ -279,6 +279,16 @@ func recoverEdit(root, path string) error {
 	if err != nil || !revision.Match(next) {
 		return errors.New("invalid pending revision")
 	}
+	pointer := filepath.Join(root, "state", "current")
+	current, err := private(pointer)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if bytes.Equal(current, next) {
+		// Publication committed before cleanup. A missing root key in the
+		// current revision must remain recoverable from its offline export.
+		return os.Remove(marker)
+	}
 	base := filepath.Join(root, "revisions", string(next))
 	if err = check(base, true); err != nil {
 		return err
@@ -292,7 +302,12 @@ func recoverEdit(root, path string) error {
 		return err
 	}
 	if bytes.Equal(staged, working) {
-		if err = atomic(filepath.Join(root, "state", "current"), next); err != nil {
+		// Keep the last good pointer and pending marker until all staged
+		// credential files and protected migration data can be read.
+		if _, err = readRevision(root, "", next); err != nil {
+			return err
+		}
+		if err = atomic(pointer, next); err != nil {
 			return err
 		}
 	}

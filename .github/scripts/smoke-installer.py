@@ -72,6 +72,28 @@ def exercise(binary, root, offline):
     if command("config", "show") != edited:
         raise RuntimeError("moving the installation changed its saved configuration")
 
+    # Exercise the installed CLI on synthetic keys only. No external age
+    # program, repository checkout or prior identity is available here.
+    identity = root / "offline.agekey"
+    archive = root / "root.age"
+    recipient = command("backup", "keygen", identity, "--yes")["recipient"]
+    command("config", "set", "backup.recipient", recipient, "--yes")
+    receipt = command("secrets", "export-root", "--destination", archive, "--yes")
+    credentials = site / ".kaede" / "revisions" / receipt["revision"] / "secrets"
+    keys = ("application_key", "gateway_key", "kaede_safety_evidence_key")
+    originals = {credentials / name: (credentials / name).read_bytes() for name in keys}
+    for path in originals:
+        path.unlink()
+    recover = ("secrets", "recover-root", archive, "--identity", identity, "--sha256", receipt["sha256"])
+    preview = command(*recover, "--dry-run")
+    if len(preview["missing_before"]) != len(keys) or any(path.exists() for path in originals):
+        raise RuntimeError("root recovery preview missed or modified credentials")
+    if not command(*recover, "--yes")["restored"] or any(
+        path.read_bytes() != expected for path, expected in originals.items()
+    ):
+        raise RuntimeError("root recovery did not recreate the original credentials")
+    command("config", "validate")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

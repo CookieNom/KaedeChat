@@ -70,12 +70,25 @@ func TestRecoveryAndRotation(t *testing.T) {
 	if err = atomic(other, []byte(backup.Credentials["KAEDE_GATEWAY_SECRET_KEY"])); err != nil {
 		t.Fatal(err)
 	}
+	marker := filepath.Join(dir, ".kaede", "state", "pending")
+	if err = atomic(marker, []byte("00000000000000000000000000000000")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = RecoverRoot(path, dest, identity, digest, true); err == nil {
+		t.Fatal("crossed an unfinished credential edit")
+	}
+	if err = atomic(marker, []byte(s.Revision)); err != nil {
+		t.Fatal(err)
+	}
 	missing, err := RecoverRoot(path, dest, identity, digest, false)
 	if err != nil || len(missing) != 1 || missing[0] != "KAEDE_SECRET_KEY" {
 		t.Fatal("incorrect recovery preview", err)
 	}
 	if _, err = os.Lstat(lost); !os.IsNotExist(err) {
 		t.Fatal("preview wrote a key")
+	}
+	if data, err = private(marker); err != nil || string(data) != s.Revision {
+		t.Fatal("preview changed the pending marker")
 	}
 	if _, err = RecoverRoot(path, dest, identity, digest, true); err != nil {
 		t.Fatal(err)
@@ -85,6 +98,9 @@ func TestRecoveryAndRotation(t *testing.T) {
 	}
 	if restored, err := Open(path); err != nil || !equal(restored.Secrets, s.Secrets) || restored.Revision != s.Revision {
 		t.Fatal("failed to recover the exact revision", err)
+	}
+	if _, err = os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatal("committed edit still pending after reopen")
 	}
 	for _, key := range []string{"KAEDE_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD"} {
 		if _, _, err = s.PrepareSecret(key, "", true); err == nil {

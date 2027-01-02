@@ -45,10 +45,9 @@ func withInstallation(path string, deployed bool, work func(*Snapshot) error) er
 		return err
 	}
 	defer unlock()
-	if err = recoverEdit(root, path); err != nil {
-		return err
-	}
 	if deployed {
+		// An ordinary backup must neither publish nor depend on an
+		// interrupted editor transaction. The rollout journal still fences it.
 		if op, e := ReadDeployment(path, true); e != nil || op != nil {
 			return ErrRecovery
 		}
@@ -67,6 +66,9 @@ func withInstallation(path string, deployed bool, work func(*Snapshot) error) er
 			return errors.New("backup profile differs from deployment")
 		}
 		return work(installed)
+	}
+	if err = recoverEdit(root, path); err != nil {
+		return err
 	}
 	s, err := openLocked(path)
 	if err != nil {

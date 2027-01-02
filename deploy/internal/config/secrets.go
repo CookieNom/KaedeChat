@@ -210,12 +210,15 @@ func RecoverRoot(path, archive, identity, digest string, apply bool) ([]string, 
 	}
 	defer unlock()
 	root := filepath.Join(filepath.Dir(path), ".kaede")
-	if _, err := os.Lstat(filepath.Join(root, "state", "pending")); !os.IsNotExist(err) {
-		return nil, errors.New("resolve the interrupted edit before root recovery")
-	}
 	current, err := private(filepath.Join(root, "state", "current"))
 	if err != nil || string(current) != recovery.Revision {
 		return nil, errors.New("root export is for a different revision")
+	}
+	// The final marker removal can be interrupted after publication. A
+	// preview must not clean it up or finish an unrelated pending edit.
+	pending, err := private(filepath.Join(root, "state", "pending"))
+	if !os.IsNotExist(err) && (err != nil || !bytes.Equal(pending, current)) {
+		return nil, errors.New("resolve the interrupted edit before root recovery")
 	}
 	s, err := readWithRecovery(root, path, current, &recovery)
 	if err != nil {

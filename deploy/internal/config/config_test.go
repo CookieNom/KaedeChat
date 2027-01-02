@@ -265,6 +265,10 @@ func TestRecoverStagedCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := s.Revision
+	installed := Deployment{Profile: "community", Version: "local", Revision: old}
+	if err = installed.Record(path); err != nil {
+		t.Fatal(err)
+	}
 	if err = s.SetSecret("TURNSTILE_SECRET", "new secret"); err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +280,34 @@ func TestRecoverStagedCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = atomic(filepath.Join(state, "pending"), []byte(s.Revision)); err != nil {
+		t.Fatal(err)
+	}
+	checkPending := func() {
+		t.Helper()
+		for name, want := range map[string]string{"current": old, "pending": s.Revision} {
+			if got, err := private(filepath.Join(state, name)); err != nil || string(got) != want {
+				t.Errorf("interrupted edit changed %s before validation: %v", name, err)
+			}
+		}
+	}
+	if err = WithDeployedSnapshot(path, func(saved *Snapshot) error {
+		if saved.Revision != old || saved.Secrets["turnstile_secret"] != "" {
+			t.Fatal("backup included the pending credential")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkPending()
+	secret := filepath.Join(dir, ".kaede", "revisions", s.Revision, "secrets", "turnstile_secret")
+	if err = os.Rename(secret, secret+".missing"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Open(path); err == nil {
+		t.Fatal("published an incomplete credential set")
+	}
+	checkPending()
+	if err = os.Rename(secret+".missing", secret); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := Open(path)
