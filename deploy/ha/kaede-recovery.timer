@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Kaede external data hosts
+
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

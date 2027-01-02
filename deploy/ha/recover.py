@@ -1,0 +1,308 @@
+"""One reconciliation pass for three dedicated Hetzner Dragonfly/Garage hosts."""
+
+import argparse
+import concurrent.futures
+import fcntl
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import time
+
+
+def ssh(node, command):
+    # Match the pinned SSH host to the provider ID before any mutation.
+    result = subprocess.run(
+        [
+            "ssh",
+            "-F",
+            "sshconfig",
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oConnectTimeout=4",
+            f"data-{node}",
+            f'test "$(cat /var/lib/cloud/data/instance-id)" = {node} && {command}',
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=12,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def broker(node, address, *args, expected=None):
+    # The password stays in the container, outside the SSH arguments and logs.
+    cli = shlex.join(["redis-cli", "-h", address])
+    command = 'export REDISCLI_AUTH="$DFLY_requirepass"; '
+    if expected:
+        # Run both commands inside the same container lifetime. A reboot
+        # between observation and exec must not promote a new empty process.
+        run = shlex.quote("run_id:" + expected)
+        command += f"{cli} INFO server | tr -d '\\r' | grep -Fxq {run} && "
+    command += cli + " " + shlex.join(args)
+    return ssh(node, "docker exec dragonfly sh -c " + shlex.quote(command))
+
+
+def powered_off(node, address, token):
+    conn = http.client.HTTPSConnection("api.hetzner.cloud", timeout=6)
+    try:
+        conn.request(
+            "GET",
+            f"/v1/servers/{node}",
+            headers={"Authorization": "Bearer " + token.read_text().strip()},
+        )
+        response = conn.getresponse()
+        if response.status != 200:
+            return False
+        server = json.load(response)["server"]
+        return (
+            str(server["id"]) == node
+            and server["status"] == "off"
+            and any(net["ip"] == address for net in server["private_net"])
+        )
+    finally:
+        conn.close()
+
+
+def inspect_node(node, address):
+    try:
+        result = broker(node, address, "INFO")
+    except subprocess.SubprocessError:
+        return None
+    data = dict(line.split(":", 1) for line in result.splitlines() if ":" in line)
+    if data.get("role") not in ("master", "slave") or not re.fullmatch(
+        "[0-9a-f]{40}", data.get("run_id", "")
+    ):
+        raise RuntimeError(f"invalid Dragonfly state on {node}")
+    return data
+
+
+def snapshot(nodes):
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        results = pool.map(inspect_node, nodes, nodes.values())
+        return {n: info for n, info in zip(nodes, results) if info is not None}
+
+
+def synced(info, address, primary_id):
+    return (
+        info.get("role") == "slave"
+        and info.get("master_host") == address
+        and info.get("master_port") == "6379"
+        and info.get("master_link_status") == "up"
+        and info.get("master_sync_in_progress") == "0"
+        and info.get("master_replid") == primary_id
+        and info.get("slave_read_only") == "1"
+    )
+
+
+def candidate(nodes, live, state):
+    old = state["primary"]
+    # An unreachable machine is not evidence of fencing. Require BOTH surviving
+    # processes from the last healthy cohort and matching replication history.
+    if (
+        set(live) != set(nodes) - {old}
+        or not 0 <= time.time() - state["observed"] <= 180
+    ):
+        return None
+    offsets = set()
+    for node, info in live.items():
+        if not (
+            info.get("role") == "slave"
+            and info["run_id"] == state["runs"][node]
+            and info.get("master_host") == nodes[old]
+            and info.get("master_port") == "6379"
+            # TCP can still appear up after a hard power cut. Only provider state fences.
+            and info.get("master_link_status") in ("up", "down")
+            and info.get("master_sync_in_progress") == "0"
+            and info.get("slave_read_only") == "1"
+            and info.get("master_replid") == state["runs"][old]
+        ):
+            return None
+        offsets.add(int(info.get("slave_repl_offset", "-1")))
+    if len(offsets) == 1 and min(offsets) > 0:
+        return min(live)
+    return None
+
+
+def save(path, data):
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w") as out:
+        json.dump(data, out)
+        out.flush()
+        os.fsync(out.fileno())
+    tmp.replace(path)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def reconcile(nodes, state, token, path):
+    live = snapshot(nodes)
+    runs = {node: info["run_id"] for node, info in live.items()}
+    leaders = [n for n in live if live[n]["role"] == "master"]
+    if state is None:
+        if len(leaders) != 1 or len(live) != 3:
+            raise RuntimeError(
+                "need one primary and two healthy replicas to initialize"
+            )
+        primary = leaders[0]
+    else:
+        if state["nodes"] != nodes:
+            raise RuntimeError(
+                "inventory changed, verify topology before reinitializing"
+            )
+        primary = state["primary"]
+        if not leaders:
+            target = candidate(nodes, live, state)
+            if not target or not powered_off(primary, nodes[primary], token):
+                raise RuntimeError("no fenced primary with two eligible replicas")
+            if candidate(nodes, snapshot(nodes), state) != target or not powered_off(
+                primary, nodes[primary], token
+            ):
+                raise RuntimeError("replication state changed before promotion")
+            # Record an uncertain outcome before sending the command. A later
+            # pass may follow this process but must never promote its peer.
+            save(path, dict(nodes=nodes, primary=target, runs=runs, observed=0))
+            if (
+                broker(
+                    target,
+                    nodes[target],
+                    "REPLICAOF",
+                    "NO",
+                    "ONE",
+                    expected=runs[target],
+                )
+                != "OK"
+            ):
+                raise RuntimeError("promotion not confirmed")
+            promoted = inspect_node(target, nodes[target])
+            if (
+                not promoted
+                or promoted["role"] != "master"
+                or promoted["run_id"] != runs[target]
+            ):
+                raise RuntimeError(
+                    "promoted process changed, refusing to reparent replicas"
+                )
+            print(f"promoted {target} after provider confirmed {primary} off")
+            primary = target
+        elif leaders != [primary] or runs[primary] != state["runs"][primary]:
+            raise RuntimeError("unexpected writable process, refusing to reconfigure")
+
+    healthy = len(live) == 3
+    for node, info in live.items():
+        if node == primary or synced(info, nodes[primary], runs[primary]):
+            continue
+        if state is None:
+            raise RuntimeError("initialize only from a fully replicated topology")
+        healthy = False
+        if info.get("master_host") == nodes[primary]:
+            continue
+        if info.get("master_host") not in {*nodes.values(), "127.0.0.1"}:
+            raise RuntimeError("unexpected replication source")
+        if (
+            broker(
+                node,
+                nodes[node],
+                "REPLICAOF",
+                nodes[primary],
+                "6379",
+                expected=runs[node],
+            )
+            != "OK"
+        ):
+            raise RuntimeError(f"could not attach {node}")
+        print(f"attached {node} to {primary}")
+    if healthy:
+        save(path, dict(nodes=nodes, primary=primary, runs=runs, observed=time.time()))
+    return healthy
+
+
+def garage_start(node):
+    return ssh(
+        node,
+        "docker inspect -f '{{if .State.Running}}{{.State.StartedAt}}{{end}}' garage",
+    )
+
+
+def repair_storage(nodes, path):
+    # Never change layout, clear a repair queue or discard missing blocks.
+    previous = json.loads(path.read_text()) if path.exists() else {}
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        starts = dict(zip(nodes, pool.map(garage_start, nodes)))
+    if not all(starts.values()):
+        raise RuntimeError("waiting for Garage hosts")
+    if starts == previous:
+        return
+    for node in nodes:
+        status = ssh(node, "docker exec garage /garage status")
+        if (
+            "FAILED NODES" in status
+            or "NO ROLE ASSIGNED" in status
+            or "N/A" in status
+            or any(f"{addr}:3901" not in status for addr in nodes.values())
+        ):
+            raise RuntimeError("waiting for Garage membership")
+    for job in ("tables", "blocks"):
+        for node in nodes:
+            ssh(node, f"docker exec garage /garage repair --yes {job}")
+    save(path, starts)
+    print("requested Garage table and block reconciliation")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--token-file", required=True, type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    nodes = json.loads(Path("nodes.json").read_text())
+    if (
+        not isinstance(nodes, dict)
+        or len(nodes) != 3
+        or len(set(nodes.values())) != 3
+        or not all(
+            re.fullmatch("[1-9][0-9]*", n)
+            and str(ipaddress.IPv4Address(ip)) == ip
+            and ipaddress.IPv4Address(ip).is_private
+            and not ipaddress.IPv4Address(ip).is_loopback
+            for n, ip in nodes.items()
+        )
+    ):
+        raise SystemExit(
+            "expected three provider IDs with distinct private IPv4 addresses"
+        )
+    with Path("recovery.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = Path("broker.json")
+        state = json.loads(path.read_text()) if path.exists() else None
+        failures = []
+        errors = (
+            RuntimeError,
+            OSError,
+            ValueError,
+            subprocess.SubprocessError,
+            http.client.HTTPException,
+        )
+        try:
+            if not reconcile(nodes, state, args.token_file, path):
+                failures.append("broker replication degraded")
+        except errors as exc:
+            failures.append(f"broker: {exc}")
+        try:
+            repair_storage(nodes, Path("garage.json"))
+        except errors as exc:
+            failures.append(f"storage: {exc}")
+        if failures:
+            raise SystemExit("\n".join(failures))
+
+
+if __name__ == "__main__":
+    main()

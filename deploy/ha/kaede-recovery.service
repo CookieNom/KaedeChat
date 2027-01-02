@@ -1,0 +1,18 @@
+[Unit]
+Description=Reconcile Kaede external Dragonfly and Garage hosts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=kaede-recovery
+StateDirectory=kaede-recovery
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/kaede-recovery
+ExecStart=/usr/bin/python3 /opt/kaede-recovery/recover.py --token-file /var/lib/kaede-recovery/hetzner.token
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TimeoutStartSec=180

@@ -1749,6 +1749,87 @@ until shared state and failover are qualified. Exercise database failover,
 archive restoration, media authorization, broker isolation and reconnect
 behavior on the actual platform before switching DNS.
 
+### Automatic recovery for dedicated Hetzner data hosts
+
+For a new external HA deployment, [the recovery service](../deploy/ha/)
+supports three dedicated Hetzner Cloud hosts with persistent Garage storage
+and Dragonfly replicas. Run one controller on a separate Linux management
+machine. The controller never changes server power or provisions machines.
+Do not run a second controller, Sentinel or a competing promotion operator.
+
+1. Use the pinned [server images](../deploy/server-images.json) in Docker
+   containers named `dragonfly` and `garage`. Use private IPv4 addresses,
+   host networking and restart policies. Limit the data ports to the required
+   peers and proxies. Keep the Garage admin API private. Isolate the backend
+   network or use an encrypted tunnel across untrusted links.
+2. Set matching `DFLY_requirepass` and `DFLY_masterauth` in a protected
+   environment file. **Every Dragonfly process must boot read-only** with
+   `--replicaof=127.0.0.1:1` and an unused local port 1. Bind to the private
+   address on port 6379. Override the image's localhost health check with
+   authenticated PING to that address. For initial setup on empty hosts only,
+   use authenticated `REPLICAOF NO ONE` on the first host and
+   `REPLICAOF FIRST_PRIVATE_IP 6379` on the other two. Verify replication and
+   write a test stream before enabling the controller. Never bootstrap over
+   an existing dataset.
+3. Use one Garage layout with replication factor three and one zone per
+   host. Set each `rpc_public_addr` to its private address on port 3901.
+   For a low-latency private network, test these top-level settings before
+   the TOML sections. Benchmark large transfers under load before adoption.
+   Garage schedules a missing-block check after twice the RPC timeout.
+   Previously queued blocks retain their original deadlines.
+
+   ```toml
+   rpc_ping_timeout_msec = 2000
+   rpc_timeout_msec = 15000
+   ```
+
+4. Adapt the [HAProxy listeners](../deploy/ha/haproxy.cfg.example) for
+   redundant private proxies behind stable addresses. Configure certificates,
+   connection timeouts and the protected `DRAGONFLY_PASSWORD` environment
+   variable. Restrict the listeners to authorized clients. Wait for initial
+   checks to select exactly one writable server before admitting traffic.
+   Use the broker's `rediss://` address with `--broker-file` and the HTTPS
+   endpoint for external S3. Preserve the signed Host header.
+5. On the controller, create a system account `kaede-recovery` and a private
+   directory `/var/lib/kaede-recovery` owned by it (0700). Supply three files
+   there (0600). Use a read-only Hetzner project token in `hetzner.token`,
+   a `nodes.json` mapping actual server IDs to their private addresses, and
+   an OpenSSH `sshconfig` with one `Host data-ID` alias per server. For example,
+   `{"101":"10.84.1.1","102":"10.84.1.2","103":"10.84.1.3"}` uses aliases
+   `data-101`, `data-102` and `data-103`. Pin host keys and use absolute paths
+   for `UserKnownHostsFile` and `IdentityFile` outside home directories.
+   SSH needs access to the two containers and the cloud-init instance ID.
+   Docker access is root-equivalent. Restrict this credential to these hosts.
+
+Install from the checkout on the controller after verifying all three hosts.
+
+```bash
+sudo install -Dm755 deploy/ha/recover.py /opt/kaede-recovery/recover.py
+sudo install -m644 deploy/ha/kaede-recovery.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start kaede-recovery.service &&
+  sudo systemctl enable --now kaede-recovery.timer
+sudo journalctl -u kaede-recovery.service -n 30
+```
+
+The timer checks every five seconds after each pass. Keep the controller
+state on persistent storage. Promotion requires a healthy observation within
+three minutes, both surviving replica processes with matching offsets and
+replication history, and two provider confirmations that the old host is off.
+A partition, a paused process, ambiguous promotion or conflicting writable
+roles requires investigation. Monitor failed passes. If the controller is
+down, existing traffic can continue but automatic promotion stops.
+
+Returning replicas follow the recorded primary. After a Garage restart the
+controller requests table and block repair once all members are visible.
+Verify actual convergence with the checks above. Replacement disks, changed
+server IDs, full-cluster loss and lost controller state require manual
+recovery. Stop the timer before maintenance and verify the authoritative
+dataset before changing state. Asynchronous replication can lose recent
+writes even when both surviving offsets agree. Verify pending jobs, lease
+quarantine, login, message delivery and object integrity under load before
+accepting this topology.
+
 ### CNPG capacity reporter
 
 Use a database storage driver that exposes actual PVC available and total

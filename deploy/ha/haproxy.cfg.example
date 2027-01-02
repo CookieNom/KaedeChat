@@ -1,0 +1,24 @@
+# Add to a private HAProxy configuration with TCP defaults and timeouts.
+# Supply a URL-safe broker password through the protected proxy environment.
+# These listeners terminate TLS. Keep upstream traffic on an isolated network.
+listen kaede-broker
+    mode tcp
+    bind :6380 ssl crt /etc/haproxy/kaede.pem
+    option tcp-check
+    tcp-check send "AUTH ${DRAGONFLY_PASSWORD}\r\n"
+    tcp-check expect string +OK
+    tcp-check send INFO\ replication\r\n
+    tcp-check expect string role:master
+    default-server inter 1s fall 2 rise 2 on-marked-down shutdown-sessions
+    server broker1 10.84.1.1:6379 check
+    server broker2 10.84.1.2:6379 check
+    server broker3 10.84.1.3:6379 check
+
+listen kaede-storage
+    mode tcp
+    bind :9443 ssl crt /etc/haproxy/kaede.pem
+    option httpchk GET /health
+    default-server inter 1s fall 2 rise 2 on-marked-down shutdown-sessions
+    server storage1 10.84.1.1:3900 check port 3903
+    server storage2 10.84.1.2:3900 check port 3903
+    server storage3 10.84.1.3:3900 check port 3903
