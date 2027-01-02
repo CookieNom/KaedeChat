@@ -1002,7 +1002,7 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 				if e := load(work, target, archive.Manifest.StayStopped, changes, start); e != nil {
 					return e
 				}
-				proof, e := recoveryProof(target)
+				proof, e := recoveryProof(target, archive.Manifest.StayStopped)
 				d.RecoverySHA256 = proof
 				return e
 			}); err != nil {
@@ -1031,7 +1031,7 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 		if err = p.load(work, archive.Manifest.StayStopped, changes); err != nil {
 			return err
 		}
-		if d.RecoverySHA256, err = recoveryProof(p); err != nil {
+		if d.RecoverySHA256, err = recoveryProof(p, archive.Manifest.StayStopped); err != nil {
 			return err
 		}
 		d.Phase = "isolated-verified"

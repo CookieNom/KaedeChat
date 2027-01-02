@@ -77,6 +77,7 @@ r.set("auth:access:restore-probe", "expired-grant")
 r.sadd("auth:session_access:probe", "restore-probe")
 r.hset("gateway:session:probe", "sequence", 1)
 r.set("gateway:cache:ready", "ready")
+r.set("auth:mfa_ticket:probe", "stale")
 r.set("auth:lock:account:probe", "locked")
 r.xadd('taskiq:role:test',{'data':'pending'})
 r.xgroup_create('taskiq:role:test','taskiq',id='0')
@@ -115,6 +116,11 @@ async def seed_records():
             password_kdf_version=2,password_auth_salt=b"a"*16,e2ee_vault_salt=b"b"*16,
             totp_secret_encrypted=encrypt_secret("sample",s.secret_key_bytes,context=f"totp:103@{s.domain}".encode())))
         await session.flush()
+        from app.db.models import Session
+        from app.auth.security import token_hash
+        session.add(Session(id="captured",user_id=101,user_domain=s.domain,
+            refresh_token_hash=token_hash("kc1_rt_"+password),
+            expires_at=expires,absolute_expires_at=expires))
         session.add(PushDevice(id="direct",user_id=103,user_domain=s.domain,platform="android",
             transport="direct_fcm",token_hash=hashlib.sha256(b"direct").digest(),
             token_encrypted=encrypt_secret("direct",s.secret_key_bytes,context=PUSH_TOKEN_CONTEXT)))
@@ -165,7 +171,7 @@ from redis import Redis
 from app.core.settings import get_settings
 r = Redis.from_url(get_settings().dragonfly_url.get_secret_value())
 assert r.exists("auth:access:restore-probe", "auth:session_access:probe",
-                "gateway:session:probe", "gateway:cache:ready") == int(sys.argv[1])
+                "gateway:session:probe", "gateway:cache:ready", "auth:mfa_ticket:probe") == int(sys.argv[1])
 assert r.get("auth:lock:account:probe") == b"locked"
 assert r.xpending("taskiq:role:test", "taskiq")["pending"] == 1
 `
@@ -196,7 +202,7 @@ assert r.xpending("taskiq:role:test", "taskiq")["pending"] == 1
 		checked(dest.run("start broker", nil, nil, "start", "dragonfly"))
 		checked(dest.transfer("restore-broker", bytes.NewReader(stream.Bytes()), nil))
 		checkSessions(dest, "0")
-		checkSessions(p, "4")
+		checkSessions(p, "5")
 		if dest.transfer("restore-broker", bytes.NewReader(stream.Bytes()), nil) == nil {
 			t.Fatal("restored over populated broker")
 		}
@@ -277,6 +283,9 @@ asyncio.sleep = observe
 	if os.Getenv("KAEDE_REHEARSAL_LEGACY") == "1" {
 		archive, rec = rehearseLegacy(t, ctx, p, source, opt, recipient, identity)
 	}
+	// A second, final capture after recovery cannot revive credentials
+	// invalidated on the first restore.
+	keepSessions := rec.Manifest.StayStopped
 	rotation := RestorePolicy{RotateBundled: true, RotateEvidence: true, RotateApplication: true}
 	checkRotation := func(before, after *config.Snapshot) {
 		t.Helper()
@@ -393,10 +402,15 @@ asyncio.sleep = observe
 	// owner and pending count fixed while changing only the queued job.
 	checkpoint, err := config.ReadDeployment(restored.ConfigPath, true)
 	checked(err)
-	proof, err := recoveryProof(drill)
+	proof, err := recoveryProof(drill, rec.Manifest.StayStopped)
 	checked(err)
 	if checkpoint == nil || proof != checkpoint.RecoverySHA256 {
 		t.Fatal("unchanged restore failed cutover verification")
+	}
+	if keepSessions {
+		if _, err := recoveryProof(drill, false); err == nil {
+			t.Fatal("disaster recovery accepted captured sessions from a handoff")
+		}
 	}
 	t.Logf("Community: %d-byte archive restored and isolated recovery proof verified in %s before cutover", info.Size(), time.Since(started))
 	checkSessions(drill, "0")
@@ -415,7 +429,7 @@ r.xreadgroup("taskiq", "test", {key: ">"}, count=1)
 assert r.xpending(key, "taskiq")["pending"] == 1
 `
 	checked(drill.run("replace pending job", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", replaceJob))
-	changed, err := recoveryProof(drill)
+	changed, err := recoveryProof(drill, rec.Manifest.StayStopped)
 	checked(err)
 	if changed == proof {
 		t.Fatal("cutover accepted a replacement job with the same pending count")
@@ -429,7 +443,7 @@ assert r.xpending(key, "taskiq")["pending"] == 1
 		t.Fatal("restore accepted the wrong source queue fingerprint")
 	}
 	const verifySecrets = `
-import asyncio, base64
+import asyncio, base64, sys
 from app.core.settings import get_settings
 from app.db.session import create_engine_and_sessionmaker
 from app.safety.models import ChildSafetyCase, ChildSafetyReport, ChildSafetyEvidence
@@ -458,7 +472,12 @@ async def check():
         assert decrypt_secret(bytes.fromhex(change.payload["email_encrypted"]),s.secret_key_bytes,
             context=b"kaede-email-change:v1:change")=="test@example.org"
         mail=await session.get(EmailOutbox,"mail")
-        assert mail.created_at==mail.updated_at
+        if sys.argv[1]=="handoff":
+            assert change.consumed_at is None and mail.status=="pending"
+            assert mail.created_at==mail.updated_at
+        else:
+            assert change.consumed_at is not None and mail.status=="expired"
+            assert mail.completed_at is not None
         assert decrypt_email_payload(s,"mail","change",mail.encrypted_payload).text=="sample"
         assert unseal(s,(await session.get(RTCConfiguration,s.domain)).credentials)=={"token":"sample"}
         case=await session.get(ChildSafetyCase,42)
@@ -474,7 +493,11 @@ async def check():
     await engine.dispose()
 asyncio.run(check())
 `
-	checked((project{target, ctx}).run("verify rotated secrets", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifySecrets))
+	capture := "recovery"
+	if keepSessions {
+		capture = "handoff"
+	}
+	checked((project{target, ctx}).run("verify rotated secrets", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifySecrets, capture))
 	var result bytes.Buffer
 	expected := "last_event_seq>1000000000000000"
 	if rec.Manifest.StayStopped {
@@ -498,7 +521,7 @@ asyncio.run(check())
 	script, e := os.ReadFile("testdata/restored_chat.py")
 	checked(e)
 	checked((project{target, ctx}).run("verify restored chat", bytes.NewReader(password), nil,
-		"run", "--no-deps", "--rm", "-T", "api", "python", "-c", string(script)))
+		"run", "--no-deps", "--rm", "-T", "api", "python", "-c", string(script), capture))
 	running, e := target.Command(ctx, "ps", "--services", "--status", "running").Output()
 	checked(e)
 	if bytes.Contains(running, []byte("api")) || bytes.Contains(running, []byte("worker")) {

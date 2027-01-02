@@ -146,7 +146,7 @@ json)
   if test "$MODE" = active-helper; then
     echo '{"Service":"garage","State":"running","Labels":"com.docker.compose.oneoff=True"}'
   fi ;;
-proof)
+proof-recovery)
   if test "$MODE" = changed-before || { test "$MODE" = changed-after && test -f "$HOME/restarted"; }; then printf '%064d' 1; else printf '%s' "$PROOF"; fi ;;
 clamav)
  case "$*" in
@@ -165,7 +165,7 @@ esac
 			check(os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0700))
 			t.Setenv("PATH", root)
 			t.Setenv("HOME", root)
-			err = CutoverCommunity(context.Background(), s, d, opt)
+			err = CutoverCommunity(context.Background(), s, CutoverCheck{Deployment: d}, opt)
 			log, e := os.ReadFile(filepath.Join(root, "log"))
 			check(e)
 			if bytes.Contains(log, []byte("migrate")) || bytes.Contains(log, []byte("storage-init")) {
@@ -185,7 +185,7 @@ esac
 				if err == nil || current != nil || pending == nil || *pending != d || bytes.Contains(log, []byte("garage")) || bytes.Contains(log, []byte("worker")) {
 					t.Fatal("premature cutover", err, string(log))
 				}
-				check(CutoverCommunity(context.Background(), s, *pending, opt))
+				check(CutoverCommunity(context.Background(), s, CutoverCheck{Deployment: *pending}, opt))
 				installed, e := config.ReadDeployment(opt.ConfigPath, false)
 				check(e)
 				if installed == nil || installed.Digest != d.Digest {

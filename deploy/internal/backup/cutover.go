@@ -14,9 +14,13 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
-func recoveryProof(p adapter) (string, error) {
+func recoveryProof(p adapter, stayStopped bool) (string, error) {
 	var proof bytes.Buffer
-	if err := p.transfer("proof", nil, &proof); err != nil {
+	mode := "proof-recovery"
+	if stayStopped {
+		mode = "proof"
+	}
+	if err := p.transfer(mode, nil, &proof); err != nil {
 		return "", err
 	}
 	if data, err := hex.DecodeString(proof.String()); err != nil || len(data) != 32 {
@@ -26,8 +30,9 @@ func recoveryProof(p adapter) (string, error) {
 }
 
 type CutoverCheck struct {
-	Deployment config.Deployment
-	Capture    string
+	Deployment  config.Deployment
+	Capture     string
+	StayStopped bool
 }
 
 // VerifyCutover runs under the destination configuration lock. No recovery
@@ -52,10 +57,11 @@ func VerifyCutover(path, archive, identity, sha, version string, s *config.Snaps
 	if !rec.Manifest.StayStopped && !acceptDataLoss {
 		return empty, fmt.Errorf("%s. This archive does not record a final stopped capture. Restore a fresh --stay-stopped backup or use --accept-data-loss to discard any later writes", capture)
 	}
-	return CutoverCheck{Deployment: *d, Capture: capture}, nil
+	return CutoverCheck{Deployment: *d, Capture: capture, StayStopped: rec.Manifest.StayStopped}, nil
 }
 
-func CutoverCommunity(ctx context.Context, s *config.Snapshot, d config.Deployment, opt compose.Options) error {
+func CutoverCommunity(ctx context.Context, s *config.Snapshot, check CutoverCheck, opt compose.Options) error {
+	d := check.Deployment
 	opt.PublicTLS = s.Config.PublicTLS
 	active, err := compose.Plan(s, opt)
 	if err != nil || active.Name != d.Project || active.Digest != d.Digest || d.NamespaceUID != "" || d.Phase != "isolated-verified" {
@@ -83,7 +89,7 @@ func CutoverCommunity(ctx context.Context, s *config.Snapshot, d config.Deployme
 		if err != nil || strings.Join(running, ",") != "dragonfly,garage,postgres" {
 			return errors.New("expected only the three recovered data services")
 		}
-		proof, err := recoveryProof(p)
+		proof, err := recoveryProof(p, check.StayStopped)
 		if err != nil || proof != d.RecoverySHA256 {
 			return errors.New("recovered data changed or could not be verified, keep the target isolated")
 		}

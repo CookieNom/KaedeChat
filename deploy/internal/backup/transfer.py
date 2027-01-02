@@ -197,6 +197,27 @@ async def verify_database(proof=None):
             async for item in rows:
                 await read_evidence(settings, item)
             if mode == "verify-recovery":
+                # A later logout, token rotation or link consumption may be
+                # missing from this snapshot. Never resume those credentials.
+                await session.execute(
+                    text(
+                        "UPDATE sessions SET revoked_at=now() WHERE revoked_at IS NULL"
+                    )
+                )
+                await session.execute(
+                    text(
+                        "UPDATE one_time_tokens SET consumed_at=now() "
+                        "WHERE consumed_at IS NULL"
+                    )
+                )
+                await session.execute(
+                    text(
+                        "UPDATE email_outbox SET status='expired', completed_at=now(), "
+                        "updated_at=now(), claimed_at=NULL, claim_token=NULL, "
+                        "last_error_code='token_expired' WHERE one_time_token_id IS NOT NULL "
+                        "AND status IN ('pending','processing','retry')"
+                    )
+                )
                 # Peers may have seen later events. Leave a deliberate gap
                 # before any new deliveries so their next sync needs a
                 # snapshot. Never move a replica's inbound cursor.
@@ -220,6 +241,18 @@ async def verify_database(proof=None):
                     {"domain": instance.domain},
                 )
                 await session.commit()
+            if mode == "proof-recovery":
+                # Check older isolated restores too, before opening the edge.
+                require(
+                    not await session.scalar(
+                        text(
+                            "SELECT EXISTS(SELECT FROM sessions WHERE revoked_at IS NULL) "
+                            "OR EXISTS(SELECT FROM one_time_tokens WHERE consumed_at IS NULL) "
+                            "OR EXISTS(SELECT FROM email_outbox WHERE one_time_token_id IS NOT NULL "
+                            "AND status IN ('pending','processing','retry'))"
+                        )
+                    )
+                )
             if proof is not None:
                 system = await session.scalar(
                     text("SELECT system_identifier FROM pg_control_system()")
@@ -372,6 +405,9 @@ def stale_sessions(client):
     prefixes = (
         b"auth:access:",
         b"auth:session_access:",
+        b"auth:mfa_active:",
+        b"auth:mfa_ticket:",
+        b"auth:mfa_setup:",
         b"gateway:session:",
         b"gateway:connection-owner:",
         b"gateway:user-sessions:",
@@ -776,7 +812,7 @@ if mode == "legacy-objects":
             output.write(json.dumps([bucket]).encode() + b"\n")
 elif mode == "migrate-setup":
     migrate_setup()
-elif mode == "proof":
+elif mode in {"proof", "proof-recovery"}:
     recovery_proof()
 elif mode in {"drain", "verify", "verify-recovery"}:
     asyncio.run(verify_database())

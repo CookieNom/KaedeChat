@@ -2127,14 +2127,18 @@ bundled archives retain their original queue count checks. Use an installer
 that supports the new fingerprint when restoring new archives. The restored
 services stay isolated.
 
-Restore clears access grants, gateway sessions, connection ownership and
-gateway cache readiness on the destination. Clients must refresh their
-tokens or sign in again and reconnect with a fresh session. Database-backed
-refresh tokens reflect the backup time. Review any sessions revoked since
-capture before reopening access. Login throttles, replay guards, expiring
-worker leases and pending jobs retain their captured state and expirations.
-If a previous installer left stale gateway or access keys on an isolated
-destination, repeat the restore in a new directory before cutover.
+Restore clears access grants, unfinished MFA challenges and setup, gateway
+sessions, connection ownership and gateway cache readiness on the destination.
+Login throttles, replay guards, expiring worker leases and pending jobs retain
+their captured state and expirations.
+
+For a final `--stay-stopped` handoff, clients can refresh valid sessions and
+reconnect. For any other backup, users must sign in again and request new
+account verification, password reset or email change links. Restore revokes
+refresh sessions and expires outstanding links and their queued emails.
+If a previous installer left stale credentials on an isolated destination,
+repeat the restore in a new directory before cutover. Review password, MFA
+and account changes since capture separately before reopening access.
 
 To replace bundled service credentials, add `--rotate-bundled-credentials`
 to the restore command for a fresh destination. It generates PostgreSQL

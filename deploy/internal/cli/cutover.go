@@ -38,12 +38,12 @@ func (o *options) cutover() *cobra.Command {
 				if e != nil {
 					return e
 				}
-				err = backup.CutoverKubernetes(ctx, s, d, opt, c)
+				err = backup.CutoverKubernetes(ctx, s, check, opt, c)
 			} else {
 				if err = compose.CheckVersion(ctx); err != nil {
 					return err
 				}
-				err = backup.CutoverCommunity(ctx, s, d, opt)
+				err = backup.CutoverCommunity(ctx, s, check, opt)
 			}
 			if err != nil {
 				return err

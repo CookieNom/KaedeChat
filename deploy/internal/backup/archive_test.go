@@ -224,7 +224,7 @@ func TestRecoverySet(t *testing.T) {
 	if _, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot, false); e == nil || !strings.Contains(e.Error(), "--accept-data-loss") {
 		t.Fatal("ordinary or pre-marker archive did not require loss acknowledgement", e)
 	}
-	if got, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot, true); e != nil || got.Deployment != d || !strings.Contains(got.Capture, m.Created.Format(time.RFC3339)) {
+	if got, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot, true); e != nil || got.StayStopped || got.Deployment != d || !strings.Contains(got.Capture, m.Created.Format(time.RFC3339)) {
 		t.Fatal("verified cutover unavailable", e)
 	}
 	if _, e := VerifyCutover(path, archive, other, receipt.SHA256, d.Version, snapshot, true); e == nil {
@@ -242,8 +242,8 @@ func TestRecoverySet(t *testing.T) {
 	if err = d.Record(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, e := VerifyCutover(path, final.Path, key, final.SHA256, d.Version, snapshot, false); e != nil {
-		t.Fatal(e)
+	if got, e := VerifyCutover(path, final.Path, key, final.SHA256, d.Version, snapshot, false); e != nil || !got.StayStopped {
+		t.Fatal("final capture was not recognized at cutover", e)
 	}
 	d.ArchiveSHA256 = receipt.SHA256
 	d.Phase = "isolated-restore"

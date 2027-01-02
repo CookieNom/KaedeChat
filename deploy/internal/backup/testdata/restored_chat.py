@@ -33,6 +33,12 @@ def login(api, name):
 
 
 with TestClient(app, follow_redirects=False) as api:
+    refreshed = api.post(
+        "/api/v1/auth/refresh",
+        headers={"X-Kaede-Client": "mobile"},
+        json={"refresh_token": "kc1_rt_" + password},
+    )
+    assert refreshed.status_code == (200 if sys.argv[1] == "handoff" else 401)
     owner = login(api, "recovery_probe")
     response = api.get(history, headers=owner)
     assert response.status_code == 200, response.status_code
